@@ -11,17 +11,22 @@ async function main() {
   if (fs.existsSync(target)) return console.log('bin/ffmpeg.exe 已存在，跳过下载')
   fs.mkdirSync(binDir, { recursive: true })
   const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'ffmpeg-'))
-  const zip = path.join(tmp, 'ffmpeg.zip')
-  console.log(`下载 ${URL}`)
-  const res = await fetch(URL)
-  if (!res.ok) throw new Error(`下载失败: HTTP ${res.status}`)
-  fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()))
-  // Windows 10+ ships bsdtar, which can extract zip files.
-  execFileSync('tar', ['-xf', zip, '-C', tmp])
-  const dir = fs.readdirSync(tmp).find(d => d.startsWith('ffmpeg-'))
-  fs.copyFileSync(path.join(tmp, dir, 'bin', 'ffmpeg.exe'), target)
-  fs.rmSync(tmp, { recursive: true, force: true })
-  console.log('已保存到 bin/ffmpeg.exe')
+  try {
+    const zip = path.join(tmp, 'ffmpeg.zip')
+    console.log(`下载 ${URL}`)
+    const res = await fetch(URL)
+    if (!res.ok) throw new Error(`下载失败: HTTP ${res.status}`)
+    fs.writeFileSync(zip, Buffer.from(await res.arrayBuffer()))
+    // System bsdtar (Git's GNU tar can't extract zip).
+    const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+    execFileSync(tar, ['-xf', zip, '-C', tmp])
+    const dir = fs.readdirSync(tmp).find(d => d.startsWith('ffmpeg-'))
+    if (!dir) throw new Error('解压后的目录中未找到 ffmpeg')
+    fs.copyFileSync(path.join(tmp, dir, 'bin', 'ffmpeg.exe'), target)
+    console.log('已保存到 bin/ffmpeg.exe')
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
 }
 
 main().catch((e) => { console.error(e); process.exit(1) })
