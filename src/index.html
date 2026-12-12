@@ -40,7 +40,55 @@
 
   <main>
     <section id="stage">
-      <div id="videos"></div>
+      <div id="videos">
+        <div id="mainCol">
+          <div id="mainFrame">
+            <div id="hud" hidden>
+              <div class="seg">
+                <svg id="hudLeft" class="blinker" viewBox="0 0 24 24"><path d="M10 4 2 12l8 8v-5h11V9H10z"/></svg>
+                <div class="speed"><b id="hudSpeed">0</b><span>km/h</span></div>
+                <svg id="hudRight" class="blinker" viewBox="0 0 24 24"><path d="M14 4l8 8-8 8v-5H3V9h11z"/></svg>
+              </div>
+              <i class="sep"></i>
+              <div class="gears seg"><span data-gear="0">P</span><span data-gear="2">R</span><span data-gear="3">N</span><span data-gear="1">D</span></div>
+              <i class="sep"></i>
+              <div class="seg steer-wrap" title="方向盘转角 / 辅助驾驶">
+                <svg id="hudSteer" class="steer" viewBox="0 0 24 24">
+                  <circle cx="12" cy="12" r="9"/>
+                  <circle cx="12" cy="12" r="2.2"/>
+                  <path d="M3.5 10.5h6.3M14.2 10.5h6.3M12 14.2v6.6"/>
+                </svg>
+                <span id="hudSteerDeg" class="steer-deg">0°</span>
+                <span id="hudAp" class="ap-tag" hidden></span>
+              </div>
+              <i class="sep"></i>
+              <div class="seg pedal" title="加速踏板">
+                <svg class="pedal-icon" viewBox="0 0 24 24"><g transform="rotate(-16 12 11)"><rect x="7" y="2" width="10" height="16" rx="2.5"/><path d="M9.8 6.5h4.4M9.8 9.5h4.4M9.8 12.5h4.4"/></g><path d="M7 21.5h10"/></svg>
+                <div class="meter"><div id="hudPedalBar"></div></div>
+                <b id="hudPedal">0%</b>
+              </div>
+              <i class="sep"></i>
+              <div id="hudBrakeWrap" class="brake-wrap" title="刹车">
+                <svg id="hudBrake" class="brake" viewBox="0 0 32 24">
+                  <circle cx="16" cy="12" r="7.5"/>
+                  <path d="M6.5 4.5a11 11 0 0 0 0 15M25.5 4.5a11 11 0 0 1 0 15"/>
+                  <path d="M16 7.5v5.5M16 15.6v.9"/>
+                </svg>
+              </div>
+            </div>
+            <div id="gridStage"></div>
+          </div>
+        </div>
+        <div id="sideCol">
+          <div id="thumbList"></div>
+        </div>
+        <div id="gridCol">
+          <button id="gridBtn" class="grid-tile" title="切换网格视图 (快捷键 G)" hidden>
+            <canvas id="gridCanvas" width="240" height="180"></canvas>
+            <span class="cam" id="gridBtnLabel">网格</span>
+          </button>
+        </div>
+      </div>
       <div id="placeholder">插入特斯拉 U 盘，或点击左侧的文件夹按钮打开 TeslaCam 目录</div>
       <div id="toast" hidden>
         <span id="toastText"></span>
@@ -48,39 +96,7 @@
         <button id="toastClose" class="icon-btn" title="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
       <div id="zoomBadge" class="pill" hidden></div>
-      <div id="topbar">
-        <div id="overlay" class="pill" hidden><span id="overlayCam"></span><span id="overlayTime"></span></div>
-        <div id="hud" class="pill" hidden>
-          <div class="seg">
-            <svg id="hudLeft" class="blinker" viewBox="0 0 24 24"><path d="M10 4 2 12l8 8v-5h11V9H10z"/></svg>
-            <div class="speed"><b id="hudSpeed">0</b><span>km/h</span></div>
-            <svg id="hudRight" class="blinker" viewBox="0 0 24 24"><path d="M14 4l8 8-8 8v-5H3V9h11z"/></svg>
-          </div>
-          <i class="sep"></i>
-          <div class="gears seg"><span data-gear="0">P</span><span data-gear="2">R</span><span data-gear="3">N</span><span data-gear="1">D</span></div>
-          <i class="sep"></i>
-          <div class="seg steer-wrap" title="方向盘转角 / 辅助驾驶">
-            <svg id="hudSteer" class="steer" viewBox="0 0 24 24">
-              <circle cx="12" cy="12" r="9"/>
-              <circle cx="12" cy="12" r="2.2"/>
-              <path d="M3.5 10.5h6.3M14.2 10.5h6.3M12 14.2v6.6"/>
-            </svg>
-            <span id="hudAp" class="ap-tag" hidden></span>
-          </div>
-          <i class="sep"></i>
-          <div class="seg pedal" title="加速踏板">
-            <svg class="pedal-icon" viewBox="0 0 24 24"><g transform="rotate(-16 12 11)"><rect x="7" y="2" width="10" height="16" rx="2.5"/><path d="M9.8 6.5h4.4M9.8 9.5h4.4M9.8 12.5h4.4"/></g><path d="M7 21.5h10"/></svg>
-            <div class="meter"><div id="hudPedalBar"></div></div>
-            <b id="hudPedal">0%</b>
-          </div>
-          <i class="sep"></i>
-          <svg id="hudBrake" class="brake" viewBox="0 0 32 24">
-            <circle cx="16" cy="12" r="7.5"/>
-            <path d="M6.5 4.5a11 11 0 0 0 0 15M25.5 4.5a11 11 0 0 1 0 15"/>
-            <path d="M16 7.5v5.5M16 15.6v.9"/>
-          </svg>
-        </div>
-      </div>
+      <div id="overlay" hidden></div>
     </section>
 
     <section id="dock">
