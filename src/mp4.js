@@ -2,6 +2,19 @@
 // end of the file) so durations and sample tables can be read without loading the video.
 const fs = require('node:fs/promises')
 
+// Sanity cap for a moov box so a corrupted size field cannot OOM the process.
+const MAX_MOOV_SIZE = 64 * 1024 * 1024
+
+async function readExact(fh, buf, length, position) {
+  let offset = 0
+  while (offset < length) {
+    const { bytesRead } = await fh.read(buf, offset, length - offset, position + offset)
+    if (bytesRead === 0) return false
+    offset += bytesRead
+  }
+  return true
+}
+
 // Iterate boxes inside [start, end) of a buffer.
 function* boxes(buf, start, end) {
   while (start + 8 <= end) {
@@ -33,16 +46,21 @@ async function readMoov(fh) {
   const { size } = await fh.stat()
   const head = Buffer.alloc(16)
   for (let pos = 0; pos + 8 <= size;) {
-    await fh.read(head, 0, 16, pos)
+    const toRead = Math.min(16, size - pos)
+    if (!(await readExact(fh, head, toRead, pos))) break
     let boxSize = head.readUInt32BE(0)
     const type = head.toString('latin1', 4, 8)
-    if (boxSize === 1) boxSize = Number(head.readBigUInt64BE(8))
-    else if (boxSize === 0) boxSize = size - pos
-    if (boxSize < 8) break
+    if (boxSize === 1) {
+      if (toRead < 16) break
+      boxSize = Number(head.readBigUInt64BE(8))
+    } else if (boxSize === 0) {
+      boxSize = size - pos
+    }
+    if (boxSize < 8 || pos + boxSize > size) break
     if (type === 'moov') {
+      if (boxSize > MAX_MOOV_SIZE) return null
       const buf = Buffer.alloc(boxSize)
-      await fh.read(buf, 0, boxSize, pos)
-      return buf
+      return (await readExact(fh, buf, boxSize, pos)) ? buf : null
     }
     pos += boxSize
   }
@@ -62,23 +80,31 @@ function videoTrack(moov) {
 
 function mediaHeader(moov, trak) {
   const mdhd = child(moov, trak, 'mdia', 'mdhd')
+  if (!mdhd || mdhd.end - mdhd.start < 20) return null
   const v1 = moov[mdhd.start] === 1
+  if (v1 && mdhd.end - mdhd.start < 32) return null
   const timescale = moov.readUInt32BE(mdhd.start + (v1 ? 20 : 12))
+  if (!timescale) return null
   const duration = v1 ? Number(moov.readBigUInt64BE(mdhd.start + 24)) : moov.readUInt32BE(mdhd.start + 16)
-  return { timescale, duration: duration / timescale }
+  const sec = duration / timescale
+  return { timescale, duration: Number.isFinite(sec) && sec > 0 ? sec : null }
 }
 
 // Returns [{ offset, size, time }] for every video sample (no B-frames, so dts == pts).
 function samples(moov) {
   const trak = videoTrack(moov)
   if (!trak) return []
-  const { timescale } = mediaHeader(moov, trak)
+  const hdr = mediaHeader(moov, trak)
+  if (!hdr) return []
+  const { timescale } = hdr
   const stbl = child(moov, trak, 'mdia', 'minf', 'stbl')
+  if (!stbl) return []
   const stts = child(moov, stbl, 'stts')
   const stsz = child(moov, stbl, 'stsz')
   const stsc = child(moov, stbl, 'stsc')
   const stco = child(moov, stbl, 'stco')
   const co64 = child(moov, stbl, 'co64')
+  if (!stts || !stsz || !stsc || (!stco && !co64)) return []
 
   const fixedSize = moov.readUInt32BE(stsz.start + 4)
   const count = moov.readUInt32BE(stsz.start + 8)
@@ -103,6 +129,7 @@ function samples(moov) {
     first: moov.readUInt32BE(stsc.start + 8 + i * 12),
     perChunk: moov.readUInt32BE(stsc.start + 12 + i * 12),
   }))
+  if (!stscEntries.length) return []
   const out = []
   for (let c = 0, e = 0; c < chunkOffsets.length && out.length < count; c++) {
     while (e + 1 < stscEntries.length && stscEntries[e + 1].first <= c + 1) e++
@@ -141,7 +168,7 @@ function probeDuration(file) {
   return withFile(file, async (fh) => {
     const moov = await readMoov(fh)
     const trak = moov && videoTrack(moov)
-    return trak ? mediaHeader(moov, trak).duration : null
+    return (trak && mediaHeader(moov, trak)?.duration) || null
   }).catch(() => null)
 }
 

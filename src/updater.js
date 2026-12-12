@@ -11,6 +11,9 @@ const REPO = 'zhangjiawang975/TeslaVideo'
 const ASSET_RE = /-win-x64\.zip$/i
 const HEADERS = { 'User-Agent': 'TeslaVideo', Accept: 'application/vnd.github+json' }
 
+let latestRelease = null
+let updating = false
+
 function newer(a, b) {
   const pa = a.split('.').map(Number)
   const pb = b.split('.').map(Number)
@@ -28,7 +31,8 @@ async function checkForUpdate() {
   const version = String(rel.tag_name || '').replace(/^v/i, '')
   const asset = rel.assets?.find(a => ASSET_RE.test(a.name))
   if (!asset || !/^\d+\.\d+\.\d+$/.test(version) || !newer(version, app.getVersion())) return null
-  return { version, notes: rel.body || '', url: asset.browser_download_url, size: asset.size }
+  latestRelease = { version, notes: rel.body || '', url: asset.browser_download_url, size: asset.size }
+  return { version: latestRelease.version, notes: latestRelease.notes, size: latestRelease.size }
 }
 
 async function download(url, file, size, onProgress) {
@@ -37,12 +41,24 @@ async function download(url, file, size, onProgress) {
   const total = +res.headers.get('content-length') || size || 0
   const out = fs.createWriteStream(file)
   let got = 0
-  for await (const chunk of res.body) {
-    got += chunk.length
-    if (!out.write(chunk)) await new Promise(r => out.once('drain', r))
-    if (total) onProgress(Math.min(1, got / total))
+  try {
+    for await (const chunk of res.body) {
+      got += chunk.length
+      if (!out.write(chunk)) {
+        await new Promise((resolve, reject) => {
+          const onDrain = () => { out.off('error', onErr); resolve() }
+          const onErr = (err) => { out.off('drain', onDrain); reject(err) }
+          out.once('drain', onDrain)
+          out.once('error', onErr)
+        })
+      }
+      if (total) onProgress(Math.min(1, got / total))
+    }
+    await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())))
+  } catch (err) {
+    out.destroy()
+    throw err
   }
-  await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())))
 }
 
 // Windows 10+ ships bsdtar, which can extract zip files.
@@ -96,6 +112,9 @@ function launchDetached(argv) {
 // Downloads and stages the update, then quits so the script can replace the files.
 async function installUpdate(info, onProgress) {
   if (!app.isPackaged) throw new Error('开发模式下不能自动更新')
+  if (updating) throw new Error('正在下载更新，请稍候')
+  const rel = latestRelease && (!info?.version || latestRelease.version === info.version) ? latestRelease : null
+  if (!rel) throw new Error('未找到有效的更新信息，请重新启动后再试')
   const exe = process.execPath
   const installDir = path.dirname(exe)
   try {
@@ -103,20 +122,27 @@ async function installUpdate(info, onProgress) {
   } catch {
     throw new Error(`没有写入权限：${installDir}`)
   }
+  updating = true
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'teslavideo-update-'))
-  const zip = path.join(tmp, 'update.zip')
-  await download(info.url, zip, info.size, onProgress)
-  const unpacked = path.join(tmp, 'unpacked')
-  fs.mkdirSync(unpacked)
-  await extract(zip, unpacked)
-  const src = findAppDir(unpacked, path.basename(exe))
-  const script = path.join(tmp, 'update.ps1')
-  fs.writeFileSync(script, SCRIPT)
-  await launchDetached([
-    'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script,
-    '-ProcId', String(process.pid), '-Src', src, '-Dst', installDir, '-Exe', exe, '-Tmp', tmp,
-  ])
-  app.quit()
+  try {
+    const zip = path.join(tmp, 'update.zip')
+    await download(rel.url, zip, rel.size, onProgress)
+    const unpacked = path.join(tmp, 'unpacked')
+    fs.mkdirSync(unpacked)
+    await extract(zip, unpacked)
+    const src = findAppDir(unpacked, path.basename(exe))
+    const script = path.join(tmp, 'update.ps1')
+    fs.writeFileSync(script, SCRIPT)
+    await launchDetached([
+      'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script,
+      '-ProcId', String(process.pid), '-Src', src, '-Dst', installDir, '-Exe', exe, '-Tmp', tmp,
+    ])
+    app.quit()
+  } catch (err) {
+    updating = false
+    fs.rmSync(tmp, { recursive: true, force: true })
+    throw err
+  }
 }
 
 module.exports = { checkForUpdate, installUpdate }
