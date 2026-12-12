@@ -9,6 +9,7 @@ const CAMERA_NAMES = {
   right_pillar: '右B柱',
 }
 const KIND_NAMES = { sentry: '哨兵', saved: '保存', recent: '行车' }
+const AP_LABELS = { 1: 'FSD', 2: 'AP', 3: 'TACC' }
 const WEEKDAYS = '日一二三四五六'
 const MIN_RANGE = 0.5
 const FRAME = 1 / 36
@@ -29,10 +30,10 @@ function reasonName(reason = '') {
 
 const $ = id => document.getElementById(id)
 const el = {
-  openBtn: $('openBtn'), rootPath: $('rootPath'), tabs: [...document.querySelectorAll('#tabs button')],
+  openBtn: $('openBtn'), refreshBtn: $('refreshBtn'), rootPath: $('rootPath'), tabs: [...document.querySelectorAll('#tabs button')],
   eventList: $('eventList'), emptyHint: $('emptyHint'),
   videos: $('videos'), topbar: $('topbar'), overlay: $('overlay'), overlayCam: $('overlayCam'), overlayTime: $('overlayTime'),
-  placeholder: $('placeholder'), playBtn: $('playBtn'), timeText: $('timeText'), clockText: $('clockText'),
+  placeholder: $('placeholder'), sidebarBtn: $('sidebarBtn'), playBtn: $('playBtn'), timeText: $('timeText'), clockText: $('clockText'),
   rateSel: $('rateSel'), track: $('track'), scroller: $('scroller'), thumb: $('thumb'), ticks: $('ticks'), dimL: $('dimL'), dimR: $('dimR'), range: $('range'),
   handleL: $('handleL'), handleR: $('handleR'), playhead: $('playhead'), eventMark: $('eventMark'),
   setInBtn: $('setInBtn'), setOutBtn: $('setOutBtn'), resetBtn: $('resetBtn'),
@@ -42,6 +43,7 @@ const el = {
   mapBox: $('mapBox'), map: $('map'), mapText: $('mapText'), mapOpen: $('mapOpen'),
   toast: $('toast'), toastText: $('toastText'), toastAction: $('toastAction'), toastClose: $('toastClose'),
   hud: $('hud'), hudChk: $('hudChk'), hudSpeed: $('hudSpeed'), hudLeft: $('hudLeft'), hudRight: $('hudRight'),
+  hudSteer: $('hudSteer'), hudAp: $('hudAp'),
   hudBrake: $('hudBrake'), hudPedal: $('hudPedal'), hudPedalBar: $('hudPedalBar'),
   gears: [...document.querySelectorAll('[data-gear]')],
 }
@@ -52,6 +54,7 @@ const store = {
 }
 
 const state = {
+  root: '',
   events: [],
   tab: store.get('tab') || 'all',
   ev: null,
@@ -92,6 +95,16 @@ const fmtClock = e => `${fmtDate(e)} ${fmtTime(e)}`
 const fmtDay = (e) => { const d = utc(e); return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 周${WEEKDAYS[d.getUTCDay()]}` }
 
 // ---------- event list ----------
+function releaseCardVideos() {
+  for (const e of state.events) {
+    const v = e.card?.querySelector('video')
+    if (!v) continue
+    lazyVideos.unobserve(v)
+    v.removeAttribute('src')
+    v.load()
+  }
+}
+
 async function openFolder(root, restoring = false) {
   if (!root) return false
   const events = await window.api.scan(root)
@@ -99,7 +112,9 @@ async function openFolder(root, restoring = false) {
     if (!restoring) showHint('该目录下没有找到特斯拉视频')
     return false
   }
+  releaseCardVideos()
   store.set('lastFolder', root)
+  state.root = root
   state.events = events
   el.rootPath.textContent = root
   el.rootPath.title = root
@@ -263,6 +278,7 @@ function loadEvent(ev) {
     node.append(video, label)
     node.onclick = () => setMain(i)
     video.onended = onEnded
+    video.onseeked = (e) => { if (e.target === clockVideo()) renderTime() }
     return { camera, video, node }
   })
   el.videos.replaceChildren(...state.cells.map(c => c.node))
@@ -286,7 +302,7 @@ function loadEvent(ev) {
   const files = state.segs.map(s => (s.files.front || Object.values(s.files)[0]).path)
   window.api.probe(files).then((durs) => {
     if (state.ev !== ev) return
-    durs.forEach((d, i) => { if (d) state.segs[i].dur = d })
+    durs.forEach((d, i) => { if (Number.isFinite(d) && d > 0) state.segs[i].dur = d })
     if (state.view && state.view.b > total()) state.view = null
     clampRange()
     renderTicks()
@@ -318,6 +334,7 @@ function loadSegment(i, local, play) {
     if (play) c.video.play().catch(() => {})
     else c.video.pause()
   }
+  renderTime()
   loadTelemetry(seg)
 }
 
@@ -344,6 +361,7 @@ function gotoTime(t, play = state.playing) {
     if (play) c.video.play().catch(() => {})
     else c.video.pause()
   }
+  renderTime()
 }
 
 function onEnded(e) {
@@ -355,47 +373,127 @@ function onEnded(e) {
 function layout() {
   const thumbs = state.cells.length - 1
   el.videos.classList.toggle('single', thumbs === 0)
-  el.videos.style.gridTemplateRows = `repeat(${Math.max(thumbs, 1)}, minmax(0, 1fr))`
+  el.videos.style.setProperty('--thumbs', Math.max(thumbs, 1))
   state.cells.forEach((c, i) => {
     const isMain = i === state.mainIdx
     c.node.classList.toggle('main', isMain)
-    c.node.style.gridRow = isMain ? `1 / span ${Math.max(thumbs, 1)}` : ''
   })
   el.overlayCam.textContent = CAMERA_NAMES[state.cells[state.mainIdx]?.camera] || ''
   state.cells[state.mainIdx]?.node.append(el.topbar, el.zoomBadge)
   resetPictureZoom()
 }
 
-// ---------- event location map ----------
+// ---------- event location & live trajectory map ----------
 // event.json (Saved/Sentry only) holds where the event was triggered. Tesla China already
 // writes GCJ-02, so it goes straight onto AMap tiles without conversion.
 let map = null
 let pin = null
+let routeLine = null
+let carMarker = null
+let eventLoc = null
+let lastCarLoc = null
+
+function validCoord(lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && (Math.abs(lat) > 0.01 || Math.abs(lon) > 0.01)
+}
 
 function eventLocation(ev) {
   const lat = parseFloat(ev?.event?.est_lat)
   const lon = parseFloat(ev?.event?.est_lon)
-  return Number.isFinite(lat) && Number.isFinite(lon) && (lat || lon) ? [lat, lon] : null
+  return validCoord(lat, lon) ? [lat, lon] : null
+}
+
+function ensureMap() {
+  if (map) return
+  map = L.map(el.map, { zoomControl: false, attributionControl: false })
+  L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+    subdomains: '1234', maxZoom: 18,
+  }).addTo(map)
+}
+
+function clearRoute() {
+  if (routeLine) { routeLine.remove(); routeLine = null }
+  if (carMarker) { carMarker.remove(); carMarker = null }
+  lastCarLoc = null
+}
+
+function setMapOpenTarget(loc, name) {
+  el.mapOpen.onclick = () => {
+    const target = loc || lastCarLoc
+    if (!target) return
+    window.api.openMap(`https://uri.amap.com/marker?position=${target[1]},${target[0]}&name=${encodeURIComponent(name || '车辆位置')}&coordinate=gaode&callnative=0&src=TeslaVideo`)
+  }
 }
 
 function renderMap(ev) {
-  const loc = eventLocation(ev)
-  el.mapBox.hidden = !loc
-  if (!loc) return
+  clearRoute()
+  eventLoc = eventLocation(ev)
+  el.mapBox.hidden = !eventLoc
+  if (!eventLoc) {
+    if (pin) { pin.remove(); pin = null }
+    return
+  }
   const name = [ev.event.city, ev.event.street].filter(Boolean).join(' · ')
   el.mapText.textContent = name || '事件触发位置'
-  el.mapText.title = `事件触发位置（约 10 米精度）\n${loc[0]}, ${loc[1]}`
-  el.mapOpen.onclick = () => window.api.openMap(`https://uri.amap.com/marker?position=${loc[1]},${loc[0]}&name=${encodeURIComponent(name || '事件位置')}&coordinate=gaode&callnative=0&src=TeslaVideo`)
-  if (!map) {
-    map = L.map(el.map, { zoomControl: false, attributionControl: false })
-    L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
-      subdomains: '1234', maxZoom: 18,
-    }).addTo(map)
-    pin = L.marker(loc, { icon: L.divIcon({ className: 'map-pin', iconSize: [26, 34], iconAnchor: [13, 34] }), keyboard: false }).addTo(map)
+  el.mapText.title = `事件触发位置（约 10 米精度）\n${eventLoc[0]}, ${eventLoc[1]}`
+  setMapOpenTarget(eventLoc, name || '事件位置')
+  ensureMap()
+  if (!pin) {
+    pin = L.marker(eventLoc, { icon: L.divIcon({ className: 'map-pin', iconSize: [26, 34], iconAnchor: [13, 34] }), keyboard: false }).addTo(map)
+  } else {
+    pin.setLatLng(eventLoc)
+    if (!map.hasLayer(pin)) pin.addTo(map)
   }
-  pin.setLatLng(loc)
   map.invalidateSize()
-  map.setView(loc, 16, { animate: false })
+  map.setView(eventLoc, 16, { animate: false })
+}
+
+function renderRoute(tel) {
+  clearRoute()
+  if (!tel?.frames?.length) {
+    if (!eventLoc) el.mapBox.hidden = true
+    return
+  }
+  const pts = []
+  let prevLat = NaN
+  let prevLon = NaN
+  for (const f of tel.frames) {
+    if (!validCoord(f.lat, f.lon)) continue
+    if (!pts.length || Math.abs(f.lat - prevLat) > 0.00002 || Math.abs(f.lon - prevLon) > 0.00002) {
+      pts.push([f.lat, f.lon])
+      prevLat = f.lat
+      prevLon = f.lon
+    }
+  }
+  if (!pts.length) {
+    if (!eventLoc) el.mapBox.hidden = true
+    return
+  }
+  el.mapBox.hidden = false
+  ensureMap()
+  routeLine = L.polyline(pts, { color: '#5a82ee', weight: 3.5, opacity: 0.88 }).addTo(map)
+  carMarker = L.marker(pts[0], {
+    icon: L.divIcon({ className: 'map-car', html: '<i></i>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+    keyboard: false,
+    zIndexOffset: 200,
+  }).addTo(map)
+  lastCarLoc = pts[0]
+  map.invalidateSize()
+  if (!eventLoc) {
+    el.mapText.textContent = '实时行驶轨迹'
+    el.mapText.title = `实时车辆轨迹\n${pts[0][0].toFixed(5)}, ${pts[0][1].toFixed(5)}`
+    setMapOpenTarget(null, '车辆位置')
+    if (pts.length > 1) map.fitBounds(routeLine.getBounds(), { padding: [18, 18], maxZoom: 16, animate: false })
+    else map.setView(pts[0], 16, { animate: false })
+  }
+}
+
+function updateCarMarker(f) {
+  if (!carMarker || !validCoord(f.lat, f.lon)) return
+  lastCarLoc = [f.lat, f.lon]
+  carMarker.setLatLng(lastCarLoc)
+  const dot = carMarker.getElement()?.firstElementChild
+  if (dot && Number.isFinite(f.heading)) dot.style.transform = `rotate(${Math.round(f.heading)}deg)`
 }
 
 // ---------- picture zoom: wheel on the main video zooms, drag pans, double-click resets ----------
@@ -478,7 +576,10 @@ el.videos.addEventListener('pointerdown', (e) => {
 })
 
 el.videos.addEventListener('dblclick', (e) => { if (mainCellOf(e.target)) resetPictureZoom() })
-window.addEventListener('resize', applyPictureZoom)
+window.addEventListener('resize', () => {
+  applyPictureZoom()
+  map?.invalidateSize()
+})
 
 function setMain(i) {
   if (i === state.mainIdx || !state.cells[i]) return
@@ -494,13 +595,15 @@ function setMain(i) {
 function setPlaying(play) {
   state.playing = play
   el.playBtn.classList.toggle('playing', play)
-  if (!state.segs.length) return
+  if (!state.segs.length) { stopTick(); return }
   if (play && now() >= total() - 0.05) gotoTime(state.in, true)
   for (const c of state.cells) {
     if (!c.video.dataset.url) continue
     if (play) c.video.play().catch(() => {})
     else c.video.pause()
   }
+  if (play) startTick()
+  else { stopTick(); renderTime() }
 }
 
 function clampRange() {
@@ -528,7 +631,11 @@ async function loadTelemetry(seg) {
   state.telemetry = null
   if (!state.telCache.has(file)) state.telCache.set(file, window.api.telemetry(file))
   const data = await state.telCache.get(file)
-  if (curSeg() === seg) state.telemetry = data
+  if (curSeg() === seg) {
+    state.telemetry = data
+    renderRoute(data)
+    renderTime()
+  }
 }
 
 // ---------- rendering ----------
@@ -634,8 +741,10 @@ function renderTime() {
 
 function renderHud(local) {
   const tel = state.telemetry
-  el.hud.hidden = !tel || !el.hudChk.checked
-  if (el.hud.hidden) return
+  if (!tel || !tel.t.length) {
+    el.hud.hidden = true
+    return
+  }
   // Last frame at or before the segment-local time.
   let lo = 0
   let hi = tel.t.length - 1
@@ -645,10 +754,18 @@ function renderHud(local) {
     else hi = mid - 1
   }
   const f = tel.frames[lo]
+  updateCarMarker(f)
+  el.hud.hidden = !el.hudChk.checked
+  if (el.hud.hidden) return
   el.hudSpeed.textContent = Math.round(f.speed * 3.6)
   el.hudLeft.classList.toggle('on', f.blinkL)
   el.hudRight.classList.toggle('on', f.blinkR)
   el.hudBrake.classList.toggle('on', f.brake)
+  el.hudSteer.style.transform = `rotate(${Math.round(f.steer || 0)}deg)`
+  el.hudSteer.classList.toggle('ap', f.ap === 1 || f.ap === 2)
+  const apLabel = AP_LABELS[f.ap] || ''
+  el.hudAp.hidden = !apLabel
+  if (apLabel) el.hudAp.textContent = apLabel
   const pedal = Math.min(100, Math.max(0, Math.floor(f.pedal)))
   el.hudPedal.textContent = `${pedal}%`
   el.hudPedalBar.style.width = `${pedal}%`
@@ -660,22 +777,31 @@ function renderAll() {
   renderTime()
 }
 
-// Keep thumbnails in step with the clock video.
+// Keep thumbnails in step with the clock video while playing (no idle rAF spin when paused).
+let rafId = 0
+function startTick() {
+  if (!rafId) rafId = requestAnimationFrame(tick)
+}
+function stopTick() {
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+}
 function tick() {
+  rafId = 0
+  if (!state.playing) return
   const v = clockVideo()
   if (v) {
     renderTime()
-    if (state.playing) {
-      for (const c of state.cells) {
-        if (c.video === v || !c.video.dataset.url || c.video.ended) continue
-        if (Math.abs(c.video.currentTime - v.currentTime) > DRIFT) c.video.currentTime = v.currentTime
-        if (c.video.paused && v.currentTime < (c.video.duration || 0)) c.video.play().catch(() => {})
-      }
+    for (const c of state.cells) {
+      if (c.video === v || !c.video.dataset.url || c.video.ended) continue
+      if (Math.abs(c.video.currentTime - v.currentTime) > DRIFT) c.video.currentTime = v.currentTime
+      if (c.video.paused && v.currentTime < (c.video.duration || 0)) c.video.play().catch(() => {})
     }
   }
-  requestAnimationFrame(tick)
+  rafId = requestAnimationFrame(tick)
 }
-requestAnimationFrame(tick)
 
 // ---------- timeline interaction ----------
 function timeAt(clientX) {
@@ -752,9 +878,37 @@ drag(el.track, t => gotoTime(t, false))
 
 // ---------- controls ----------
 el.openBtn.onclick = async () => openFolder(await window.api.pickFolder())
+el.refreshBtn.onclick = async () => {
+  if (state.root && await openFolder(state.root, true)) return
+  const detected = await window.api.detect()
+  if (detected && await openFolder(detected, true)) return
+  toast('未检测到特斯拉 U 盘或视频目录', { cls: 'error' })
+}
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle('sidebar-collapsed', collapsed)
+  el.sidebarBtn.classList.toggle('on', !collapsed)
+  store.set('sidebar', collapsed ? '0' : '1')
+  requestAnimationFrame(() => {
+    applyPictureZoom()
+    if (!collapsed && map) {
+      map.invalidateSize()
+      if (routeLine && !pin) {
+        map.fitBounds(routeLine.getBounds(), { padding: [18, 18], maxZoom: 16, animate: false })
+      } else {
+        const focus = pin?.getLatLng() || carMarker?.getLatLng()
+        if (focus) map.setView(focus, Math.max(map.getZoom(), 15), { animate: false })
+      }
+    }
+  })
+}
+setSidebarCollapsed(store.get('sidebar') === '0')
+el.sidebarBtn.onclick = () => setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'))
 el.playBtn.onclick = () => setPlaying(!state.playing)
 el.hudChk.checked = store.get('hud') !== '0'
-el.hudChk.onchange = () => store.set('hud', el.hudChk.checked ? '1' : '0')
+el.hudChk.onchange = () => {
+  store.set('hud', el.hudChk.checked ? '1' : '0')
+  renderTime()
+}
 el.rateSel.onchange = () => {
   for (const c of state.cells) {
     c.video.defaultPlaybackRate = +el.rateSel.value
@@ -820,7 +974,8 @@ async function chooseOutDir() {
 }
 el.outDirBtn.onclick = chooseOutDir
 
-el.modeSel.value = store.get('exportMode') === 'copy' ? 'copy' : 'watermark'
+const savedMode = store.get('exportMode')
+el.modeSel.value = ['watermark', 'hud', 'copy'].includes(savedMode) ? savedMode : 'watermark'
 el.modeSel.onchange = () => store.set('exportMode', el.modeSel.value)
 
 let toastTimer = 0
@@ -840,6 +995,17 @@ function hideToast() {
   el.toast.hidden = true
 }
 el.toastClose.onclick = hideToast
+
+function errorToast(label, err) {
+  const detail = err ? String(err).trim() : ''
+  const short = detail.split(/\r?\n/).pop() || ''
+  toast(short ? `${label}：${short}` : label, {
+    cls: 'error',
+    title: detail,
+    action: detail ? '复制错误' : '',
+    onAction: () => navigator.clipboard?.writeText(detail).catch(() => {}),
+  })
+}
 
 const exportLabel = el.exportBtn.firstElementChild
 function setExportProgress(p) {
@@ -886,9 +1052,10 @@ el.exportBtn.onclick = async () => {
     const name = r.outPath.split(/[\\/]/).pop()
     const snapped = mode === 'copy' && Math.abs(r.startEpoch - (pieces[0].epoch + pieces[0].start)) > 0.01
       ? `（起点已对齐关键帧 ${fmtTime(r.startEpoch)}）` : ''
-    toast(`已导出 ${name}${snapped}`, { action: '打开文件夹', onAction: () => window.api.showItem(r.outPath) })
+    const note = r.noTelemetry ? '（该视频无车辆数据，已仅烧录时间）' : ''
+    toast(`已导出 ${name}${snapped}${note}`, { action: '打开文件夹', onAction: () => window.api.showItem(r.outPath) })
   } else if (r.cancelled) toast('已取消导出')
-  else toast('导出失败（悬停查看原因）', { cls: 'error', title: r.error || '' })
+  else errorToast('导出失败', r.error)
 }
 
 // ---------- startup: last folder, else the car's USB drive ----------
@@ -901,12 +1068,19 @@ el.exportBtn.onclick = async () => {
 })()
 
 // ---------- self-update from GitHub releases ----------
+let updatingVersion = ''
+window.api.onUpdateProgress((p) => {
+  if (!updatingVersion) return
+  toast(p < 1 ? `正在下载 v${updatingVersion} ${Math.floor(p * 100)}%` : '下载完成，即将重启…', { persist: true })
+})
 async function installUpdate(info) {
-  const label = `正在下载 v${info.version}`
-  toast(`${label}…`, { persist: true })
-  window.api.onUpdateProgress(p => toast(p < 1 ? `${label} ${Math.floor(p * 100)}%` : '下载完成，即将重启…', { persist: true }))
+  updatingVersion = info.version
+  toast(`正在下载 v${info.version}…`, { persist: true })
   const r = await window.api.installUpdate(info)
-  if (!r.ok) toast('更新失败（悬停查看原因）', { cls: 'error', title: r.error || '' })
+  if (!r.ok) {
+    updatingVersion = ''
+    errorToast('更新失败', r.error)
+  }
 }
 window.api.checkUpdate().then((info) => {
   if (info) toast(`发现新版本 v${info.version}`, { action: '立即更新', onAction: () => installUpdate(info), title: info.notes, persist: true })
