@@ -10,6 +10,9 @@ const CAMERA_NAMES = {
 }
 const KIND_NAMES = { sentry: '哨兵', saved: '保存', recent: '行车' }
 const AP_LABELS = { 1: 'FSD', 2: 'AP', 3: 'TACC' }
+// Tesla in-car spatial layout for 6-cam (top: L-pillar, front, R-pillar; bottom: L, back, R) and 4-cam.
+const GRID_ORDER_6 = ['left_pillar', 'front', 'right_pillar', 'left_repeater', 'back', 'right_repeater']
+const GRID_ORDER_4 = ['front', 'back', 'left_repeater', 'right_repeater']
 const WEEKDAYS = '日一二三四五六'
 const MIN_RANGE = 0.5
 const FRAME = 1 / 36
@@ -32,7 +35,9 @@ const $ = id => document.getElementById(id)
 const el = {
   openBtn: $('openBtn'), refreshBtn: $('refreshBtn'), rootPath: $('rootPath'), tabs: [...document.querySelectorAll('#tabs button')],
   eventList: $('eventList'), emptyHint: $('emptyHint'),
-  videos: $('videos'), topbar: $('topbar'), overlay: $('overlay'), overlayCam: $('overlayCam'), overlayTime: $('overlayTime'),
+  videos: $('videos'), mainCol: $('mainCol'), mainFrame: $('mainFrame'), gridStage: $('gridStage'),
+  sideCol: $('sideCol'), thumbList: $('thumbList'), gridCol: $('gridCol'), gridBtn: $('gridBtn'), gridCanvas: $('gridCanvas'), gridBtnLabel: $('gridBtnLabel'),
+  overlay: $('overlay'),
   placeholder: $('placeholder'), sidebarBtn: $('sidebarBtn'), playBtn: $('playBtn'), timeText: $('timeText'), clockText: $('clockText'),
   rateSel: $('rateSel'), track: $('track'), scroller: $('scroller'), thumb: $('thumb'), ticks: $('ticks'), dimL: $('dimL'), dimR: $('dimR'), range: $('range'),
   handleL: $('handleL'), handleR: $('handleR'), playhead: $('playhead'), eventMark: $('eventMark'),
@@ -43,8 +48,8 @@ const el = {
   mapBox: $('mapBox'), map: $('map'), mapText: $('mapText'), mapOpen: $('mapOpen'),
   toast: $('toast'), toastText: $('toastText'), toastAction: $('toastAction'), toastClose: $('toastClose'),
   hud: $('hud'), hudChk: $('hudChk'), hudSpeed: $('hudSpeed'), hudLeft: $('hudLeft'), hudRight: $('hudRight'),
-  hudSteer: $('hudSteer'), hudAp: $('hudAp'),
-  hudBrake: $('hudBrake'), hudPedal: $('hudPedal'), hudPedalBar: $('hudPedalBar'),
+  hudSteer: $('hudSteer'), hudSteerDeg: $('hudSteerDeg'), hudAp: $('hudAp'),
+  hudBrake: $('hudBrake'), hudBrakeWrap: $('hudBrakeWrap'), hudPedal: $('hudPedal'), hudPedalBar: $('hudPedalBar'),
   gears: [...document.querySelectorAll('[data-gear]')],
 }
 
@@ -64,6 +69,7 @@ const state = {
   segIdx: -1,
   cells: [], // { camera, video, node }
   mainIdx: 0,
+  gridMode: false,
   preferredCamera: store.get('camera') || 'front',
   playing: false,
   in: 0,
@@ -278,10 +284,14 @@ function loadEvent(ev) {
     node.append(video, label)
     node.onclick = () => setMain(i)
     video.onended = onEnded
-    video.onseeked = (e) => { if (e.target === clockVideo()) renderTime() }
+    video.onseeked = (e) => {
+      if (e.target === clockVideo()) renderTime()
+      drawMirrors(true)
+    }
+    video.onloadeddata = () => drawMirrors(true)
+    video.onloadedmetadata = (e) => { if (e.target === state.cells[state.mainIdx]?.video) fitMainFrame() }
     return { camera, video, node }
   })
-  el.videos.replaceChildren(...state.cells.map(c => c.node))
   el.placeholder.hidden = true
   el.overlay.hidden = false
   const pref = state.cells.findIndex(c => c.camera === state.preferredCamera)
@@ -370,17 +380,135 @@ function onEnded(e) {
   else setPlaying(false)
 }
 
+let gridSlotMirrors = [] // [{ canvas, ctx, cell }] shown in #thumbList while in grid mode
+let lastMirrorAt = 0
+
+function orderedCellsForGrid() {
+  const order = state.cells.length > 4 ? GRID_ORDER_6 : GRID_ORDER_4
+  return [...state.cells].sort((a, b) => {
+    const ia = order.indexOf(a.camera)
+    const ib = order.indexOf(b.camera)
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+  })
+}
+
+function drawMirrors(force = false) {
+  if (state.cells.length < 2) return
+  const t = performance.now()
+  if (!force && t - lastMirrorAt < 66) return // ~15fps while playing is smooth and ultra-light
+  lastMirrorAt = t
+
+  // 1. Live mini-grid preview inside the "网格" button
+  if (!el.gridBtn.hidden) {
+    const sorted = orderedCellsForGrid()
+    const cols = sorted.length > 4 ? 3 : 2
+    const rows = 2
+    const cw = cols === 3 ? 270 : 240
+    const ch = 180
+    if (el.gridCanvas.width !== cw || el.gridCanvas.height !== ch) {
+      el.gridCanvas.width = cw
+      el.gridCanvas.height = ch
+    }
+    const ctx = el.gridCanvas.getContext('2d')
+    ctx.fillStyle = '#07080a'
+    ctx.fillRect(0, 0, cw, ch)
+    const g = 3
+    const tw = (cw - g * (cols - 1)) / cols
+    const th = (ch - g * (rows - 1)) / rows
+    sorted.forEach((c, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      const x = col * (tw + g)
+      const y = row * (th + g)
+      if (c.video.dataset.url && c.video.readyState >= 2) {
+        ctx.drawImage(c.video, x, y, tw, th)
+      } else {
+        ctx.fillStyle = '#15171c'
+        ctx.fillRect(x, y, tw, th)
+      }
+    })
+  }
+
+  // 2. Live side-column camera thumbnails (all N in grid mode, active main camera mirror in single mode)
+  if (gridSlotMirrors.length) {
+    for (const m of gridSlotMirrors) {
+      const { canvas, ctx, cell } = m
+      if (cell.video.dataset.url && cell.video.readyState >= 2) {
+        ctx.drawImage(cell.video, 0, 0, canvas.width, canvas.height)
+      } else {
+        ctx.fillStyle = '#15171c'
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+      }
+    }
+  }
+}
+
+function makeMirrorSlot(c, i, active = false) {
+  const btn = document.createElement('button')
+  btn.className = active ? 'cam-slot active' : 'cam-slot'
+  const canvas = document.createElement('canvas')
+  canvas.width = 240
+  canvas.height = 180
+  const label = document.createElement('span')
+  label.className = 'cam'
+  label.textContent = `${i + 1} · ${CAMERA_NAMES[c.camera] || c.camera}`
+  btn.append(canvas, label)
+  btn.onclick = () => setMain(i)
+  gridSlotMirrors.push({ canvas, ctx: canvas.getContext('2d'), cell: c })
+  return btn
+}
+
 function layout() {
-  const thumbs = state.cells.length - 1
+  const count = state.cells.length
+  const thumbs = count - 1
+  if (count < 2) state.gridMode = false
+  el.gridBtn.hidden = count < 2
+  el.gridBtn.classList.toggle('active', state.gridMode)
+  el.gridBtnLabel.textContent = '网格'
+  gridSlotMirrors = []
+
+  if (state.gridMode) {
+    el.videos.classList.add('grid')
+    el.videos.classList.remove('single')
+    el.videos.style.setProperty('--grid-cols', count > 4 ? 3 : 2)
+    const sorted = orderedCellsForGrid()
+    for (const c of state.cells) {
+      c.node.classList.remove('main')
+      c.node.style.width = ''
+      c.node.style.height = ''
+    }
+    el.gridStage.replaceChildren(...sorted.map(c => c.node))
+    el.mainFrame.replaceChildren(el.hud, el.gridStage)
+    // Keep all N cameras in the side column so row count never jumps between single & grid mode.
+    el.thumbList.replaceChildren(...state.cells.map((c, i) => makeMirrorSlot(c, i, false)))
+    const anchor = state.cells.find(c => c.camera === 'front') || sorted[0]
+    anchor?.node.append(el.overlay)
+    resetPictureZoom()
+    requestAnimationFrame(() => { fitMainFrame(); drawMirrors(true) })
+    return
+  }
+
+  el.videos.classList.remove('grid')
   el.videos.classList.toggle('single', thumbs === 0)
-  el.videos.style.setProperty('--thumbs', Math.max(thumbs, 1))
+  const main = state.cells[state.mainIdx]
+  const sideNodes = []
   state.cells.forEach((c, i) => {
     const isMain = i === state.mainIdx
     c.node.classList.toggle('main', isMain)
+    if (isMain) {
+      if (thumbs > 0) sideNodes.push(makeMirrorSlot(c, i, true))
+    } else {
+      c.node.style.width = ''
+      c.node.style.height = ''
+      sideNodes.push(c.node)
+    }
   })
-  el.overlayCam.textContent = CAMERA_NAMES[state.cells[state.mainIdx]?.camera] || ''
-  state.cells[state.mainIdx]?.node.append(el.topbar, el.zoomBadge)
+  el.gridStage.replaceChildren()
+  el.mainFrame.replaceChildren(el.hud, ...(main ? [main.node] : []), el.gridStage)
+  el.thumbList.replaceChildren(...sideNodes)
+  main?.node.append(el.overlay, el.zoomBadge)
   resetPictureZoom()
+  requestAnimationFrame(() => { fitMainFrame(); drawMirrors(true) })
 }
 
 // ---------- event location & live trajectory map ----------
@@ -499,13 +627,107 @@ function updateCarMarker(f) {
 // ---------- picture zoom: wheel on the main video zooms, drag pans, double-click resets ----------
 const pz = { s: 1, x: 0, y: 0 } // scale and translation (px) of the main video element
 
+function videoContentRect(v) {
+  const w = v.clientWidth
+  const h = v.clientHeight
+  if (!w || !h) return { left: 0, top: 0, width: w, height: h }
+  const ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : w / h
+  const cw = Math.min(w, h * ar)
+  const ch = Math.min(h, w / ar)
+  return { left: (w - cw) / 2, top: (h - ch) / 2, width: cw, height: ch }
+}
+
+// Fit the main video window (single or grid) + SEI bar tightly to the video's exact aspect ratio,
+// and place the Grid tile centered in the space to the right of the side thumbnails when available.
+function fitMainFrame() {
+  const main = state.cells[state.mainIdx] || state.cells[0]
+  if (!main) return
+  const stageW = el.videos.clientWidth
+  const stageH = el.videos.clientHeight
+  if (!stageW || !stageH) return
+  const v = main.video
+  const ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : 4 / 3
+  const count = state.cells.length
+  const thumbs = count - 1
+  const narrow = window.innerWidth <= 1080
+  const gap = parseFloat(getComputedStyle(el.videos).columnGap) || 8
+  const frameGap = parseFloat(getComputedStyle(el.mainFrame).rowGap) || 8
+  const host = state.gridMode ? el.gridStage : main.node
+
+  let maxMainW = stageW
+  let maxMainH = stageH
+  let thumbW = 0
+  let thumbRowH = 0
+  let useGridCol = false
+
+  if (!narrow && thumbs > 0) {
+    thumbRowH = Math.max(60, (stageH - gap * (count - 1)) / count)
+    thumbW = Math.round(Math.min(300, Math.max(150, thumbRowH * ar)))
+    maxMainW = Math.max(240, stageW - thumbW - gap)
+  } else if (narrow && thumbs > 0) {
+    maxMainH = el.mainCol.clientHeight || stageH
+  }
+
+  // Two-pass fit because #hud height scales with #mainFrame width (cqi).
+  let cw = Math.round(Math.min(maxMainW, maxMainH * ar))
+  let ch = Math.round(Math.min(maxMainH, maxMainW / ar))
+  for (let pass = 0; pass < 2; pass++) {
+    const hudH = el.hud.hidden ? 0 : (el.hud.offsetHeight + frameGap)
+    const availH = Math.max(80, maxMainH - hudH)
+    cw = Math.round(Math.min(maxMainW, availH * ar))
+    ch = Math.round(Math.min(availH, maxMainW / ar))
+    el.mainFrame.style.width = `${cw}px`
+    host.style.height = `${ch}px`
+  }
+
+  if (!narrow && thumbs > 0) {
+    const remRight = stageW - cw - thumbW - gap * 2
+    useGridCol = remRight >= thumbW
+    el.videos.classList.toggle('compact-grid', !useGridCol)
+    if (useGridCol) {
+      if (el.gridBtn.parentElement !== el.gridCol) el.gridCol.append(el.gridBtn)
+      el.gridBtn.style.width = `${thumbW}px`
+      el.gridBtn.style.height = `${Math.round(thumbRowH)}px`
+      el.videos.style.gridTemplateColumns = `${cw}px ${thumbW}px minmax(${thumbW}px, 1fr)`
+    } else {
+      if (el.gridBtn.parentElement !== el.sideCol) el.sideCol.append(el.gridBtn)
+      el.gridBtn.style.width = ''
+      el.gridBtn.style.height = ''
+      el.videos.style.gridTemplateColumns = `${cw}px ${thumbW}px`
+    }
+  } else {
+    el.videos.classList.remove('compact-grid')
+    el.videos.style.gridTemplateColumns = ''
+    if (thumbs > 0 && el.gridBtn.parentElement !== el.sideCol) el.sideCol.append(el.gridBtn)
+    el.gridBtn.style.width = ''
+    el.gridBtn.style.height = ''
+  }
+
+  if (!el.overlay.hidden) {
+    if (state.gridMode) {
+      const anchor = state.cells.find(c => c.camera === 'front') || state.cells[0]
+      const r = anchor ? videoContentRect(anchor.video) : null
+      if (r?.height) {
+        const pad = Math.max(4, Math.round(r.height / 48))
+        el.overlay.style.left = `${Math.round(r.left) + pad}px`
+        el.overlay.style.top = `${Math.round(r.top) + pad}px`
+        el.overlay.style.fontSize = `${Math.max(10, Math.round(r.height / 20))}px`
+      }
+    } else {
+      const pad = Math.max(6, Math.round(ch / 48))
+      el.overlay.style.left = `${pad}px`
+      el.overlay.style.top = `${pad}px`
+      el.overlay.style.fontSize = `${Math.max(11, Math.round(ch / 24))}px`
+    }
+  }
+  if (!state.gridMode) applyPictureZoom()
+}
+
 // Keep the (letterboxed) picture covering the cell, or centred when it is smaller than the cell.
 function clampPictureZoom(v) {
   const w = v.clientWidth
   const h = v.clientHeight
-  const ar = v.videoWidth && v.videoHeight ? v.videoWidth / v.videoHeight : w / h
-  const cw = Math.min(w, h * ar)
-  const ch = Math.min(h, w / ar)
+  const { width: cw, height: ch } = videoContentRect(v)
   const fit = (t, size, content) => {
     const off = (size - content) / 2
     if (pz.s * content <= size) return (size - pz.s * content) / 2 - pz.s * off
@@ -536,7 +758,7 @@ function resetPictureZoom() {
   applyPictureZoom()
 }
 
-const mainCellOf = target => state.cells[state.mainIdx]?.node.contains(target) && !el.topbar.contains(target)
+const mainCellOf = target => !state.gridMode && state.cells[state.mainIdx]?.node.contains(target)
 
 el.videos.addEventListener('wheel', (e) => {
   if (!mainCellOf(e.target)) return
@@ -577,13 +799,14 @@ el.videos.addEventListener('pointerdown', (e) => {
 
 el.videos.addEventListener('dblclick', (e) => { if (mainCellOf(e.target)) resetPictureZoom() })
 window.addEventListener('resize', () => {
-  applyPictureZoom()
+  fitMainFrame()
   map?.invalidateSize()
 })
 
 function setMain(i) {
-  if (i === state.mainIdx || !state.cells[i]) return
+  if (!state.cells[i] || (!state.gridMode && i === state.mainIdx)) return
   const t = now()
+  state.gridMode = false
   state.mainIdx = i
   state.preferredCamera = state.cells[i].camera
   store.set('camera', state.preferredCamera)
@@ -591,6 +814,16 @@ function setMain(i) {
   gotoTime(t)
   renderAll()
 }
+
+function setGridMode(on) {
+  if (state.cells.length < 2 || state.gridMode === on) return
+  const t = now()
+  state.gridMode = on
+  layout()
+  gotoTime(t)
+  renderAll()
+}
+el.gridBtn.onclick = () => setGridMode(!state.gridMode)
 
 function setPlaying(play) {
   state.playing = play
@@ -734,15 +967,19 @@ function renderTime() {
   el.playhead.style.visibility = inView(t) ? '' : 'hidden'
   el.timeText.textContent = `${fmtRel(t)} / ${fmtRel(total())}${state.view ? '  ·  已放大，拖动下方滚动条查看其他位置，双击时间轴还原' : ''}`
   el.clockText.textContent = clock
-  el.overlayTime.textContent = clock
+  el.overlay.textContent = clock
   const v = clockVideo()
   renderHud(v ? v.currentTime : 0)
+  drawMirrors()
 }
 
 function renderHud(local) {
   const tel = state.telemetry
   if (!tel || !tel.t.length) {
-    el.hud.hidden = true
+    if (!el.hud.hidden) {
+      el.hud.hidden = true
+      requestAnimationFrame(fitMainFrame)
+    }
     return
   }
   // Last frame at or before the segment-local time.
@@ -755,14 +992,21 @@ function renderHud(local) {
   }
   const f = tel.frames[lo]
   updateCarMarker(f)
-  el.hud.hidden = !el.hudChk.checked
+  const hide = !el.hudChk.checked
+  if (el.hud.hidden !== hide) {
+    el.hud.hidden = hide
+    requestAnimationFrame(fitMainFrame)
+  }
   if (el.hud.hidden) return
   el.hudSpeed.textContent = Math.round(f.speed * 3.6)
   el.hudLeft.classList.toggle('on', f.blinkL)
   el.hudRight.classList.toggle('on', f.blinkR)
   el.hudBrake.classList.toggle('on', f.brake)
-  el.hudSteer.style.transform = `rotate(${Math.round(f.steer || 0)}deg)`
+  el.hudBrakeWrap.classList.toggle('on', f.brake)
+  const steer = Math.round(f.steer || 0)
+  el.hudSteer.style.transform = `rotate(${steer}deg)`
   el.hudSteer.classList.toggle('ap', f.ap === 1 || f.ap === 2)
+  el.hudSteerDeg.textContent = `${steer > 0 ? `+${steer}` : steer}°`
   const apLabel = AP_LABELS[f.ap] || ''
   el.hudAp.hidden = !apLabel
   if (apLabel) el.hudAp.textContent = apLabel
@@ -889,7 +1133,7 @@ function setSidebarCollapsed(collapsed) {
   el.sidebarBtn.classList.toggle('on', !collapsed)
   store.set('sidebar', collapsed ? '0' : '1')
   requestAnimationFrame(() => {
-    applyPictureZoom()
+    fitMainFrame()
     if (!collapsed && map) {
       map.invalidateSize()
       if (routeLine && !pin) {
@@ -941,6 +1185,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === '.') step(FRAME)
   else if (k === 'i' || k === 'I') el.setInBtn.onclick()
   else if (k === 'o' || k === 'O') el.setOutBtn.onclick()
+  else if (k === 'g' || k === 'G' || k === '0') setGridMode(!state.gridMode)
   else if (k >= '1' && k <= '9') setMain(+k - 1)
   else return
   e.preventDefault()

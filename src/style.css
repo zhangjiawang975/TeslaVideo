@@ -260,14 +260,16 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #videos {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--thumb-col);
-  grid-template-rows: repeat(var(--thumbs, 1), minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  justify-content: start;
   gap: clamp(6px, 0.8vw, 10px);
   height: 100%;
 }
-#videos.single { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+#videos.single { grid-template-columns: minmax(0, 1fr); }
+#videos.single #sideCol, #videos.single #gridCol { display: none; }
 #videos .cell {
   position: relative;
-  background: #000;
+  background: #07080a;
   border-radius: 12px;
   overflow: hidden;
   min-width: 0;
@@ -276,9 +278,104 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   box-shadow: inset 0 0 0 1px var(--line);
   transition: box-shadow 0.15s;
 }
-#videos .cell:not(.main):hover { box-shadow: inset 0 0 0 2px var(--blue); }
-#videos .cell.main { grid-column: 1; grid-row: 1 / span var(--thumbs, 1); cursor: default; }
-#videos .cell:not(.main) { grid-column: 2; }
+#videos .cell:not(.main):hover, #videos.grid #gridStage .cell:hover { box-shadow: inset 0 0 0 2px var(--blue); }
+#mainCol {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 0;
+}
+#mainFrame {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.8vw, 10px);
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+#gridStage { display: none; }
+#videos.grid #gridStage {
+  flex: none;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: clamp(4px, 0.5vw, 6px);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #07080a;
+  padding: clamp(4px, 0.5vw, 6px);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+#mainFrame .cell.main { flex: none; width: 100%; cursor: default; }
+#videos.grid #gridStage .cell { width: 100%; height: 100%; border-radius: 8px; cursor: pointer; }
+
+#sideCol {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.8vw, 10px);
+  min-width: 0;
+  min-height: 0;
+}
+#thumbList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(6px, 0.8vw, 10px);
+}
+#thumbList .cell { flex: 1; min-height: 0; }
+
+/* Live-mirrored camera tiles shown in #thumbList while all videos play inside the main grid. */
+.cam-slot {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #07080a;
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow 0.15s;
+}
+.cam-slot:hover { box-shadow: inset 0 0 0 2px var(--blue); }
+.cam-slot.active { box-shadow: inset 0 0 0 2px var(--blue-hi); }
+.cam-slot canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+#gridCol {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+}
+#videos.compact-grid #gridCol { display: none; }
+.grid-tile {
+  position: relative;
+  width: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 12px;
+  background: #07080a;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow 0.15s;
+  overflow: hidden;
+}
+.grid-tile:hover { box-shadow: inset 0 0 0 2px var(--blue); }
+.grid-tile.active { box-shadow: inset 0 0 0 2px var(--blue-hi); }
+#gridCanvas { width: 100%; height: 100%; object-fit: contain; display: block; border-radius: 8px; }
+#sideCol .grid-tile { flex: 1; min-height: 0; width: 100% !important; height: auto !important; }
 #videos video { width: 100%; height: 100%; object-fit: contain; display: block; }
 #videos .cell.main video { transform-origin: 0 0; }
 #videos .cell.main.zoomed { cursor: grab; }
@@ -314,62 +411,108 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   color: var(--muted);
 }
 
-/* ---------- top bar: clock + vehicle data (preview only, never exported) ---------- */
-#topbar {
-  position: absolute; top: 10px; left: 10px; right: 10px;
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px;
-  pointer-events: none;
-  z-index: 2;
-}
+/* ---------- video clock watermark (WYSIWYG top-left of actual video picture) ---------- */
 .pill {
-  display: flex; align-items: center; gap: 10px;
-  height: clamp(32px, 4.2vh, 38px); padding: 0 12px;
-  border-radius: 11px;
-  background: rgba(14, 15, 17, 0.68);
+  display: flex; align-items: center; gap: 9px;
+  height: clamp(30px, 4vh, 36px); padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(12, 13, 16, 0.74);
   border: 1px solid var(--line-hi);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
   backdrop-filter: blur(14px);
   white-space: nowrap;
 }
-#overlayCam { color: var(--blue-hi); font-weight: 600; }
-#overlayTime { font: clamp(13px, 1.3vw, 17px) Consolas, "Cascadia Mono", monospace; font-variant-numeric: tabular-nums; }
-#hud { margin-left: auto; }
-.seg { display: flex; align-items: center; gap: 8px; }
-.sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.12); }
-.speed { display: flex; align-items: baseline; gap: 4px; min-width: 58px; justify-content: center; }
-.speed b {
-  font: 300 clamp(20px, 2vw, 26px)/1 "Segoe UI Variable Display", "Segoe UI", sans-serif;
+#overlay {
+  position: absolute; top: 10px; left: 10px;
+  padding: 0.28em 0.55em;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.48);
+  color: #fff;
+  font: 16px/1.15 Consolas, "Cascadia Mono", monospace;
   font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 2;
 }
-.speed span { font-size: 11px; color: var(--muted); }
-.blinker { width: 18px; height: 18px; fill: rgba(255, 255, 255, 0.14); }
-.blinker.on { fill: var(--green); filter: drop-shadow(0 0 5px rgba(61, 220, 107, 0.7)); animation: blink 0.8s steps(1) infinite; }
+
+/* ---------- Tesla-style vehicle telemetry bar (aligned directly above main video) ---------- */
+#hud {
+  display: flex; align-items: center; justify-content: center; gap: clamp(8px, 1.8cqi, 22px);
+  height: clamp(36px, 5.2cqi, 54px);
+  padding: 0 clamp(10px, 2cqi, 22px);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #1b1d22, #15161a);
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+  overflow: hidden;
+  flex: none;
+}
+@container (max-width: 620px) {
+  #hud { gap: 8px; padding: 0 10px; }
+  #hud .meter { display: none; }
+}
+@container (max-width: 480px) {
+  #hud { gap: 6px; padding: 0 8px; }
+  #hud .steer-deg { display: none; }
+  #hud .speed { min-width: 46px; }
+}
+.seg { display: flex; align-items: center; gap: clamp(5px, 1cqi, 10px); }
+.sep { width: 1px; height: clamp(16px, 2.3cqi, 24px); background: rgba(255, 255, 255, 0.11); flex: none; }
+.speed { display: flex; align-items: baseline; gap: 4px; min-width: clamp(54px, 8cqi, 86px); justify-content: center; }
+.speed b {
+  font: 400 clamp(20px, 3.2cqi, 33px)/1 "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.4px;
+}
+.speed span { font-size: clamp(11px, 1.35cqi, 14px); color: var(--muted); }
+.blinker { width: clamp(16px, 2.2cqi, 24px); height: clamp(16px, 2.2cqi, 24px); fill: rgba(255, 255, 255, 0.14); transition: fill 0.12s; }
+.blinker.on { fill: var(--green); filter: drop-shadow(0 0 6px rgba(61, 220, 107, 0.75)); animation: blink 0.8s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0.15; } }
-.gears { gap: 9px; font: 600 13px "Segoe UI", sans-serif; }
-.gears span { color: rgba(255, 255, 255, 0.28); }
-.gears span.on { color: #fff; }
-.steer-wrap { gap: 6px; }
-.steer {
-  width: 21px; height: 21px;
-  fill: none; stroke: rgba(255, 255, 255, 0.72); stroke-width: 1.9; stroke-linecap: round;
-  transition: stroke 0.15s, filter 0.15s;
+.gears { gap: clamp(3px, 0.6cqi, 6px); font: 600 clamp(12px, 1.6cqi, 16px) "Segoe UI", sans-serif; }
+.gears span {
+  padding: 2px clamp(5px, 0.75cqi, 8px);
+  border-radius: 6px;
+  color: rgba(255, 255, 255, 0.28);
+  transition: background 0.12s, color 0.12s;
 }
-.steer.ap { stroke: var(--blue-hi); filter: drop-shadow(0 0 5px rgba(90, 130, 238, 0.8)); }
+.gears span.on { background: rgba(255, 255, 255, 0.15); color: #fff; }
+.steer-wrap { gap: clamp(4px, 0.7cqi, 8px); }
+.steer {
+  width: clamp(19px, 2.6cqi, 28px); height: clamp(19px, 2.6cqi, 28px);
+  fill: none; stroke: rgba(255, 255, 255, 0.78); stroke-width: 1.9; stroke-linecap: round;
+  transition: transform 0.06s linear, stroke 0.15s, filter 0.15s;
+}
+.steer.ap { stroke: var(--blue-hi); filter: drop-shadow(0 0 6px rgba(90, 130, 238, 0.85)); }
+.steer-deg {
+  min-width: clamp(28px, 4cqi, 42px);
+  font: 500 clamp(12px, 1.5cqi, 15px) Consolas, "Cascadia Mono", monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: right;
+}
 .ap-tag {
-  padding: 1px 6px;
+  padding: 2px clamp(6px, 0.8cqi, 9px);
   border-radius: 6px;
   background: rgba(62, 106, 225, 0.28);
-  border: 1px solid rgba(90, 130, 238, 0.5);
-  color: #a9c2ff;
-  font: 600 11px/1.3 "Segoe UI", sans-serif;
+  border: 1px solid rgba(90, 130, 238, 0.55);
+  color: #b4cbff;
+  font: 600 clamp(11px, 1.35cqi, 14px)/1.25 "Segoe UI", sans-serif;
   letter-spacing: 0.4px;
 }
-.pedal-icon { width: 17px; height: 17px; fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.meter { width: 46px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
-#hudPedalBar { height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, #7fa2ff, var(--blue)); }
-#hudPedal { min-width: 34px; text-align: right; font: 600 13px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
-.brake { width: 26px; height: 20px; fill: none; stroke: rgba(255, 255, 255, 0.2); stroke-width: 1.8; stroke-linecap: round; }
-.brake.on { stroke: #ff4b4b; filter: drop-shadow(0 0 5px rgba(255, 75, 75, 0.8)); }
+.pedal-icon { width: clamp(16px, 2.1cqi, 22px); height: clamp(16px, 2.1cqi, 22px); fill: none; stroke: var(--muted); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.meter { width: clamp(34px, 6cqi, 70px); height: clamp(5px, 0.65cqi, 7px); border-radius: 4px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
+#hudPedalBar { height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #7fa2ff, var(--blue)); transition: width 0.06s linear; }
+#hudPedal { min-width: clamp(32px, 4.2cqi, 44px); text-align: right; font: 600 clamp(12px, 1.55cqi, 16px) "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.brake-wrap {
+  display: grid; place-items: center;
+  padding: 3px clamp(5px, 0.8cqi, 9px);
+  border-radius: 8px;
+  transition: background 0.12s;
+}
+.brake-wrap.on { background: rgba(232, 33, 39, 0.24); }
+.brake { width: clamp(22px, 3cqi, 32px); height: clamp(18px, 2.4cqi, 26px); fill: none; stroke: rgba(255, 255, 255, 0.22); stroke-width: 1.8; stroke-linecap: round; transition: stroke 0.12s; }
+.brake.on { stroke: #ff4b4b; filter: drop-shadow(0 0 6px rgba(255, 75, 75, 0.85)); }
 
 /* ---------- dock ---------- */
 #dock {
@@ -530,17 +673,21 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* Narrow viewports (e.g. 1080p @ 150% scaling or half-screen): move camera strip below main view. */
 @media (max-width: 1080px) {
   #videos:not(.single) {
-    grid-template-columns: repeat(var(--thumbs, 1), minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) clamp(76px, 14vh, 114px);
   }
-  #videos .cell.main { grid-column: 1 / -1; grid-row: 1; }
-  #videos .cell:not(.main) { grid-column: auto; grid-row: 2; }
+  #mainCol { grid-column: 1; grid-row: 1; }
+  #sideCol { grid-column: 1; grid-row: 2; flex-direction: row; }
+  #gridCol { display: none; }
+  #thumbList { flex-direction: row; }
+  #sideCol .grid-tile { flex: none; height: 100% !important; width: auto !important; aspect-ratio: 4 / 3; padding: 4px; }
   .card { grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 6px; }
   .thumb { width: 76px; height: 56px; }
 }
 
 /* Short viewports (e.g. 1080p @ 150% = ~680px usable height): tighten vertical chrome. */
 @media (max-height: 740px) {
+  #hud { height: clamp(32px, 4.6cqi, 40px); }
   #sidebar { padding-top: 12px; }
   .root { margin: 4px 4px 10px; }
   #dock { padding: 8px 12px 10px; gap: 6px; }
@@ -550,7 +697,6 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .icon-btn { width: 30px; height: 30px; }
   #timeline { padding: 2px 12px; }
   #scroller { height: 6px; margin-top: 4px; }
-  #topbar { top: 8px; left: 8px; right: 8px; gap: 6px; }
   #mapBox { margin-bottom: 10px; }
 }
 
