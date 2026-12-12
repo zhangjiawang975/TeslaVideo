@@ -51,3 +51,7 @@ npm run dist    :: 打包到 dist\TeslaVideo\ 和发布用的 zip（首次会自
 ```
 
 基于 Electron + ffmpeg，地图使用 Leaflet 与高德地图瓦片。车辆数据格式参考特斯拉官方 [teslamotors/dashcam](https://github.com/teslamotors/dashcam)，思路参考 [Mario34/tesla-camera](https://github.com/Mario34/tesla-camera)。
+
+## 开源协议
+
+本项目采用 [GPL-3.0](LICENSE) 开源协议发布。欢迎在遵守 GPL-3.0 协议的前提下修改与分发（需保留原署名并以相同协议开源修改后的代码）。

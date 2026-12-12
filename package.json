@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "description": "特斯拉行车记录仪视频播放与剪辑导出工具",
   "main": "src/main.js",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "scripts": {
     "start": "electron .",
     "fetch-ffmpeg": "node scripts/fetch-ffmpeg.js",
