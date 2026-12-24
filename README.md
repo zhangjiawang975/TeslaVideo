@@ -10,7 +10,7 @@
   - Windows：`TeslaVideo-2.0.0-win-x64.zip`（约 40.9 MB）
   - macOS（Apple Silicon M1/M2/M3/M4）：`TeslaVideo-*-macos-arm64.zip`（由 GitHub Actions 自动构建）
   - macOS（Intel）：`TeslaVideo-*-macos-x64.zip`
-- **蓝奏云（国内加速）**：[点击下载](https://wwaua.lanzouq.com/iigkG4kplh4h)（提取码：`4koc`）
+- **蓝奏云（国内加速，全平台）**：[点击下载](https://wwaua.lanzouq.com/b01jtp3uji)（提取码：`hajj`）
 
 **Windows**：解压后运行 `TeslaVideo.exe`（需保留整个文件夹，Windows 10/11 无需安装任何开发环境）。首次运行若提示“Windows 已保护你的电脑”，点 **更多信息 → 仍要运行**。
 
