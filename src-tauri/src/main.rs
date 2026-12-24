@@ -269,13 +269,37 @@ fn scan(root: String) -> Vec<EventItem> {
 
 #[tauri::command]
 fn detect() -> Option<String> {
-    for letter in 'D'..='Z' {
-        let p = format!("{}:\\TeslaCam", letter);
-        if Path::new(&p).exists() {
-            return Some(p);
+    #[cfg(target_os = "windows")]
+    {
+        for letter in 'D'..='Z' {
+            let p = format!("{}:\\TeslaCam", letter);
+            if Path::new(&p).exists() {
+                return Some(p);
+            }
         }
+        None
     }
-    None
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(entries) = fs::read_dir("/Volumes") else {
+            return None;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "Macintosh HD" {
+                continue;
+            }
+            let p = entry.path().join("TeslaCam");
+            if p.exists() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        None
+    }
 }
 
 #[tauri::command]
@@ -414,11 +438,41 @@ fn save_snapshot(
     }
 }
 
+fn open_external(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
 #[tauri::command]
 fn show_item(path: String) {
-    let _ = Command::new("explorer.exe")
-        .arg(format!("/select,{}", path))
-        .spawn();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("explorer.exe")
+            .arg(format!("/select,{}", path))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").args(["-R", &path]).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        if let Some(parent) = Path::new(&path).parent() {
+            let _ = Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
 }
 
 #[tauri::command]
@@ -431,18 +485,14 @@ fn open_url(url: String) {
     if url.starts_with("https://github.com/zhangjiawang975/TeslaVideo")
         || url.starts_with("https://uri.amap.com/")
     {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn();
+        open_external(&url);
     }
 }
 
 #[tauri::command]
 fn open_map(url: String) {
     if url.starts_with("https://uri.amap.com/") {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .spawn();
+        open_external(&url);
     }
 }
 

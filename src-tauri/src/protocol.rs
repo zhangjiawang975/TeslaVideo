@@ -161,5 +161,12 @@ pub fn handle_request(req: Request<Vec<u8>>) -> Response<Vec<u8>> {
 pub fn media_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let encoded = urlencoding::encode(&raw);
-    format!("http://teslacam.localhost/?p={}", encoded)
+    #[cfg(target_os = "windows")]
+    {
+        format!("http://teslacam.localhost/?p={}", encoded)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        format!("teslacam://localhost/?p={}", encoded)
+    }
 }

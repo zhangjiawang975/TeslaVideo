@@ -31,7 +31,9 @@ struct LatestRelease {
     size: u64,
 }
 
+#[cfg(target_os = "windows")]
 static LATEST: Lazy<Mutex<Option<LatestRelease>>> = Lazy::new(|| Mutex::new(None));
+#[cfg(target_os = "windows")]
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
 fn newer(a: &str, b: &str) -> bool {
@@ -50,6 +52,25 @@ fn newer(a: &str, b: &str) -> bool {
     false
 }
 
+fn asset_suffix() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "-win-x64.zip"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "-macos-arm64.zip"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "-macos-x64.zip"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "-linux-x64.zip"
+    }
+}
+
 pub fn check_for_update(current_version: &str) -> Option<UpdateInfo> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", REPO);
     let res = ureq::get(&url)
@@ -63,10 +84,11 @@ pub fn check_for_update(current_version: &str) -> Option<UpdateInfo> {
     if !valid_ver || !newer(tag, current_version) {
         return None;
     }
+    let suffix = asset_suffix();
     let asset = rel.get("assets")?.as_array()?.iter().find(|a| {
         a.get("name")
             .and_then(|n| n.as_str())
-            .map(|n| n.to_ascii_lowercase().ends_with("-win-x64.zip"))
+            .map(|n| n.to_ascii_lowercase().ends_with(suffix))
             .unwrap_or(false)
     })?;
     let dl_url = asset.get("browser_download_url")?.as_str()?.to_string();
@@ -77,6 +99,7 @@ pub fn check_for_update(current_version: &str) -> Option<UpdateInfo> {
         .unwrap_or("")
         .to_string();
 
+    #[cfg(target_os = "windows")]
     if let Ok(mut g) = LATEST.lock() {
         *g = Some(LatestRelease {
             version: tag.to_string(),
@@ -84,6 +107,8 @@ pub fn check_for_update(current_version: &str) -> Option<UpdateInfo> {
             size,
         });
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = dl_url;
     Some(UpdateInfo {
         version: tag.to_string(),
         notes,
@@ -91,6 +116,7 @@ pub fn check_for_update(current_version: &str) -> Option<UpdateInfo> {
     })
 }
 
+#[cfg(target_os = "windows")]
 fn find_app_dir(dir: &Path, exe_name: &str) -> Result<PathBuf, String> {
     if dir.join(exe_name).exists() {
         return Ok(dir.to_path_buf());
@@ -106,6 +132,7 @@ fn find_app_dir(dir: &Path, exe_name: &str) -> Result<PathBuf, String> {
     Err("更新包中没有找到程序文件".to_string())
 }
 
+#[cfg(target_os = "windows")]
 const UPDATE_SCRIPT: &str = r#"param($ProcId, $Src, $Dst, $Exe, $Tmp)
 Wait-Process -Id $ProcId -Timeout 60 -ErrorAction SilentlyContinue
 for ($i = 0; $i -lt 30; $i++) {
@@ -122,6 +149,28 @@ Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 "#;
 
 pub fn install_update(app: &AppHandle, info: Option<UpdateInfo>) -> Result<(), String> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, info);
+        let url = format!("https://github.com/{}/releases/latest", REPO);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open").arg(&url).spawn();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = Command::new("xdg-open").arg(&url).spawn();
+        }
+        return Err("已在浏览器打开最新版本下载页，请下载后覆盖安装".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        install_update_windows(app, info)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_update_windows(app: &AppHandle, info: Option<UpdateInfo>) -> Result<(), String> {
     if UPDATING.swap(true, Ordering::SeqCst) {
         return Err("正在下载更新，请稍候".to_string());
     }

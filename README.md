@@ -1,15 +1,24 @@
 # TeslaVideo
 
-特斯拉行车记录仪 / 哨兵模式视频的播放与剪辑导出工具（Windows）。像车机一样按事件浏览、多视角同步回放，框选片段后导出单视角或多视角拼屏 MP4。
+特斯拉行车记录仪 / 哨兵模式视频的播放与剪辑导出工具（Windows & macOS）。像车机一样按事件浏览、多视角同步回放，框选片段后导出单视角或多视角拼屏 MP4。
 
 > **完全免费开源**：本项目遵循 GPL-3.0 协议，不收取任何费用。如从闲鱼、淘宝、拼多多、小红书、抖音等渠道付费购买获得，请立刻申请退款并举报倒卖商家。
 
 ## 下载
 
-- **GitHub Releases**：[Releases 页面](https://github.com/zhangjiawang975/TeslaVideo/releases)（`TeslaVideo-2.0.0-win-x64.zip`，约 40.9 MB）
+- **GitHub Releases**：[Releases 页面](https://github.com/zhangjiawang975/TeslaVideo/releases)
+  - Windows：`TeslaVideo-2.0.0-win-x64.zip`（约 40.9 MB）
+  - macOS（Apple Silicon M1/M2/M3/M4）：`TeslaVideo-*-macos-arm64.zip`（由 GitHub Actions 自动构建）
+  - macOS（Intel）：`TeslaVideo-*-macos-x64.zip`
 - **蓝奏云（国内加速）**：[点击下载](https://wwaua.lanzouq.com/iigkG4kplh4h)（提取码：`4koc`）
 
-解压后运行 `TeslaVideo.exe`（需保留整个文件夹，Windows 10/11 无需安装任何开发环境）。首次运行若提示“Windows 已保护你的电脑”，点 **更多信息 → 仍要运行**。
+**Windows**：解压后运行 `TeslaVideo.exe`（需保留整个文件夹，Windows 10/11 无需安装任何开发环境）。首次运行若提示“Windows 已保护你的电脑”，点 **更多信息 → 仍要运行**。
+
+**macOS**：解压后将 `TeslaVideo.app` 拖入「应用程序」文件夹。因为本项目免费开源未购买苹果付费签名证书，首次打开若提示“已损坏”或“无法验证开发者”，在终端执行以下命令解除隔离后即可正常打开：
+
+```bash
+xattr -cr /Applications/TeslaVideo.app
+```
 
 程序启动时会检查 GitHub 上的新版本，有更新会在底部提示，点 **立即更新** 即可自动下载、替换并重启。
 

@@ -97,10 +97,25 @@ pub fn cancel_export() {
 pub fn ffmpeg_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            #[cfg(target_os = "windows")]
             let candidates = [
                 dir.join("resources").join("ffmpeg.exe"),
                 dir.join("ffmpeg.exe"),
                 dir.join("..").join("..").join("..").join("bin").join("ffmpeg.exe"),
+            ];
+            #[cfg(target_os = "macos")]
+            let candidates = [
+                dir.join("..").join("Resources").join("ffmpeg"),
+                dir.join("resources").join("ffmpeg"),
+                dir.join("..").join("..").join("..").join("bin").join("ffmpeg"),
+                PathBuf::from("/opt/homebrew/bin/ffmpeg"),
+                PathBuf::from("/usr/local/bin/ffmpeg"),
+            ];
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let candidates = [
+                dir.join("resources").join("ffmpeg"),
+                dir.join("ffmpeg"),
+                PathBuf::from("/usr/bin/ffmpeg"),
             ];
             for c in candidates {
                 if c.exists() {
@@ -113,15 +128,44 @@ pub fn ffmpeg_path() -> PathBuf {
 }
 
 fn find_font() -> Option<String> {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    let fonts_dir = PathBuf::from(root).join("Fonts");
-    for name in ["consola.ttf", "arial.ttf"] {
-        let p = fonts_dir.join(name);
-        if p.exists() {
-            return Some(p.to_string_lossy().replace('\\', "/"));
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let fonts_dir = PathBuf::from(root).join("Fonts");
+        for name in ["consola.ttf", "arial.ttf"] {
+            let p = fonts_dir.join(name);
+            if p.exists() {
+                return Some(p.to_string_lossy().replace('\\', "/"));
+            }
         }
+        None
     }
-    None
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            "/System/Library/Fonts/Menlo.ttc",
+            "/System/Library/Fonts/Supplemental/Courier New.ttf",
+            "/System/Library/Fonts/SFNSMono.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+        ] {
+            if Path::new(p).exists() {
+                return Some(p.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        for p in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        ] {
+            if Path::new(p).exists() {
+                return Some(p.to_string());
+            }
+        }
+        None
+    }
 }
 
 fn escape_filter_path(p: &str) -> String {

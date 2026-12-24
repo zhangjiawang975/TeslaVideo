@@ -16,14 +16,42 @@ pub const HUD_H: u32 = 50;
 pub const HUD_FPS: u32 = 10;
 
 static FONT_BYTES: Lazy<Option<Vec<u8>>> = Lazy::new(|| {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-    let fonts = PathBuf::from(root).join("Fonts");
-    for name in ["seguisb.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf"] {
-        if let Ok(bytes) = std::fs::read(fonts.join(name)) {
-            return Some(bytes);
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let fonts = PathBuf::from(root).join("Fonts");
+        for name in ["seguisb.ttf", "segoeui.ttf", "arialbd.ttf", "arial.ttf"] {
+            if let Ok(bytes) = std::fs::read(fonts.join(name)) {
+                return Some(bytes);
+            }
         }
+        None
     }
-    None
+    #[cfg(target_os = "macos")]
+    {
+        for p in [
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ] {
+            if let Ok(bytes) = std::fs::read(p) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        for p in [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ] {
+            if let Ok(bytes) = std::fs::read(p) {
+                return Some(bytes);
+            }
+        }
+        None
+    }
 });
 
 #[derive(Debug, Clone, PartialEq, Eq)]
