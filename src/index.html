@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src file:; img-src 'self' file: data: https://*.is.autonavi.com">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' http://ipc.localhost ipc:; connect-src 'self' http://ipc.localhost ipc: http://teslacam.localhost https://teslacam.localhost https://*.is.autonavi.com; media-src 'self' file: http://teslacam.localhost https://teslacam.localhost; img-src 'self' file: data: http://teslacam.localhost https://teslacam.localhost https://*.is.autonavi.com">
   <title>TeslaVideo</title>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="style.css">
@@ -21,6 +21,13 @@
       </div>
     </header>
     <div id="rootPath" class="root"></div>
+    <div id="searchWrap">
+      <svg class="search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="searchInput" type="text" placeholder="搜索地点、原因或日期…" autocomplete="off" spellcheck="false">
+      <button id="searchClear" class="search-clear" title="清空搜索" hidden>
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
     <nav id="tabs" class="segmented">
       <button data-kind="all">全部<span></span></button>
       <button data-kind="sentry">哨兵<span></span></button>
@@ -30,8 +37,14 @@
     <div id="eventList"></div>
     <div id="emptyHint" hidden></div>
     <div id="mapBox" hidden>
-      <div id="map"></div>
+      <div id="mapWrap">
+        <div id="map"></div>
+        <div id="mapOffline" hidden>离线模式：仅显示相对轨迹</div>
+      </div>
       <div class="map-foot">
+        <button id="mapToggle" class="icon-btn ghost map-toggle" title="折叠/展开地图">
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
         <span id="mapText"></span>
         <button id="mapOpen" class="btn ghost" title="在浏览器中打开高德地图">高德地图</button>
       </div>
@@ -89,7 +102,19 @@
           </button>
         </div>
       </div>
-      <div id="placeholder">插入特斯拉 U 盘，或点击左侧的文件夹按钮打开 TeslaCam 目录</div>
+      <div id="placeholder">
+        <div class="empty-card">
+          <div class="empty-icon">
+            <svg viewBox="0 0 48 48"><rect x="6" y="13" width="36" height="24" rx="5"/><circle cx="24" cy="25" r="6"/><path d="M16 13l2.5-4h11L32 13M35 19h1"/></svg>
+          </div>
+          <h2>未加载视频目录</h2>
+          <p>插入特斯拉 U 盘自动识别，或将 TeslaCam 文件夹拖入窗口</p>
+          <div class="empty-actions">
+            <button id="emptyDetectBtn" class="btn primary">检测 U 盘</button>
+            <button id="emptyOpenBtn" class="btn">选择文件夹</button>
+          </div>
+        </div>
+      </div>
       <div id="toast" hidden>
         <span id="toastText"></span>
         <button id="toastAction" class="btn"></button>
@@ -104,9 +129,15 @@
         <button id="sidebarBtn" class="icon-btn ghost" title="展开/收起侧边栏">
           <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
         </button>
+        <button id="prevFrameBtn" class="icon-btn ghost" title="上一帧 (快捷键 ,)">
+          <svg viewBox="0 0 24 24"><path d="M7 6v12M17 6l-7 6 7 6z"/></svg>
+        </button>
         <button id="playBtn" class="play" title="播放/暂停 (空格)">
           <svg class="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>
           <svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+        </button>
+        <button id="nextFrameBtn" class="icon-btn ghost" title="下一帧 (快捷键 .)">
+          <svg viewBox="0 0 24 24"><path d="M17 6v12M7 6l7 6-7 6z"/></svg>
         </button>
         <div class="times">
           <span id="clockText" class="clock"></span>
@@ -121,11 +152,27 @@
           <option value="4">4×</option>
           <option value="8">8×</option>
         </select>
+        <button id="loopBtn" class="icon-btn ghost" title="循环播放选区 (快捷键 L)">
+          <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>
+        </button>
+        <button id="snapBtn" class="icon-btn ghost" title="截图并复制到剪贴板 (快捷键 S)">
+          <svg viewBox="0 0 24 24"><path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.5"/></svg>
+        </button>
+        <button id="fullscreenBtn" class="icon-btn ghost" title="全屏 (快捷键 F)">
+          <svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/></svg>
+        </button>
+        <button id="noticeBtn" class="icon-btn ghost" title="使用公告">
+          <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10.3 21a2 2 0 0 0 3.4 0"/></svg>
+        </button>
+        <button id="helpBtn" class="icon-btn ghost" title="快捷键速查 (快捷键 ?)">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.7 2.2c-.8.4-1.2 1-1.2 1.8m0 3h.01"/></svg>
+        </button>
       </div>
 
       <div id="timeline">
         <div id="track">
           <div id="ticks"></div>
+          <div id="seiMarks"></div>
           <div id="dimL" class="dim"></div>
           <div id="dimR" class="dim"></div>
           <div id="range"></div>
@@ -133,6 +180,7 @@
           <div id="handleL" class="handle" title="拖动设置起点"></div>
           <div id="handleR" class="handle" title="拖动设置终点"></div>
           <div id="playhead"></div>
+          <div id="hoverTip" hidden></div>
         </div>
         <div id="scroller" title="拖动查看时间轴其他位置"><div id="thumb"></div></div>
       </div>
@@ -148,6 +196,7 @@
         <select id="modeSel" title="导出方式">
           <option value="watermark" title="烧录时间水印，高画质重新编码">带时间水印</option>
           <option value="hud" title="同时烧录时间水印与车速、档位、刹车、转向灯、方向盘等车辆数据">时间 + 车辆数据</option>
+          <option value="compact" title="限制分辨率并压缩体积，适合交警举报或微信分享">举报压缩</option>
           <option value="copy" title="直接复制原始画面数据，与行车记录仪原文件逐帧一致">原画无损</option>
         </select>
         <button id="outDirBtn" class="btn ghost path" title="导出目录">未设置导出目录</button>
@@ -156,7 +205,98 @@
     </section>
   </main>
 
+  <div id="noticeModal" hidden>
+    <div class="modal-card notice-card" role="dialog" aria-label="使用公告">
+      <div class="modal-head">
+        <div class="notice-title-wrap">
+          <h3>使用公告</h3>
+          <span id="noticeVersion" class="ver-badge">v2.0.0</span>
+        </div>
+        <button id="noticeClose" class="icon-btn ghost" title="关闭 (Esc)">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="notice-alert">
+        <div class="notice-alert-head">
+          <svg viewBox="0 0 24 24"><path d="M12 3 2.5 20h19z"/><path d="M12 9.5v4.5M12 17h.01"/></svg>
+          <strong>完全免费开源 · 警惕收费倒卖</strong>
+        </div>
+        <p>TeslaVideo 是遵循 GPL-3.0 协议的<b>完全免费开源软件</b>，不收取任何费用。如果你是从闲鱼、淘宝、拼多多、小红书、抖音等渠道<b>付费购买</b>获得本软件，<b>请立刻申请退款并举报倒卖商家</b>！</p>
+      </div>
+
+      <div class="notice-section">
+        <h4>隐私与安全承诺</h4>
+        <ul>
+          <li>所有视频播放、车辆数据解析、剪辑导出均在<b>本地完成</b>，不上传任何隐私数据。</li>
+          <li>仅<b>只读访问</b>特斯拉 U 盘，绝不修改或删除原视频文件。</li>
+        </ul>
+      </div>
+
+      <div class="notice-section">
+        <h4>本次更新亮点</h4>
+        <ul>
+          <li><b>架构全面重构为 Rust / Tauri 2</b>：主程序仅 4.6 MB，发布包体积缩减约 80%。</li>
+          <li><b>图形化车机仪表盘水印</b>：导出自动按分辨率矢量渲染车速 / 档位 / 方向盘 / 踏板 / 刹车。</li>
+          <li><b>多视角拼屏与举报压缩</b>：支持 2×2 / 3×2 同屏导出与体积压缩预设。</li>
+          <li><b>效率与体验增强</b>：一键截图复制、事件搜索、地图折叠、时间轴悬停气泡与刹车标记。</li>
+        </ul>
+      </div>
+
+      <div class="notice-repo">
+        <span>唯一官方免费获取渠道：</span>
+        <button id="noticeRepoBtn" class="repo-link">github.com/zhangjiawang975/TeslaVideo</button>
+      </div>
+
+      <div class="notice-foot">
+        <label class="notice-check">
+          <input type="checkbox" id="noticeMuteChk" checked>
+          <span>下次更新前不再提示</span>
+        </label>
+        <button id="noticeOkBtn" class="btn primary">我知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="helpModal" hidden>
+    <div class="modal-card" role="dialog" aria-label="快捷键速查">
+      <div class="modal-head">
+        <h3>快捷键速查</h3>
+        <button id="helpClose" class="icon-btn ghost" title="关闭 (Esc)">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-grid">
+        <div class="help-group">
+          <h4>播放控制</h4>
+          <div><span class="keys"><kbd>空格</kbd></span><span>播放 / 暂停</span></div>
+          <div><span class="keys"><kbd>←</kbd><kbd>→</kbd></span><span>后退 / 前进 1 秒</span></div>
+          <div><span class="keys"><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></span><span>后退 / 前进 5 秒</span></div>
+          <div><span class="keys"><kbd>,</kbd><kbd>.</kbd></span><span>逐帧后退 / 前进</span></div>
+          <div><span class="keys"><kbd>L</kbd></span><span>开关选区循环</span></div>
+        </div>
+        <div class="help-group">
+          <h4>视角与画面</h4>
+          <div><span class="keys"><kbd>1</kbd>–<kbd>6</kbd></span><span>切换主视角</span></div>
+          <div><span class="keys"><kbd>G</kbd>/<kbd>0</kbd></span><span>切换网格视图</span></div>
+          <div><span class="keys"><kbd>F</kbd></span><span>切换全屏模式</span></div>
+          <div><span class="keys"><kbd>滚轮</kbd></span><span>缩放画面 / 时间轴</span></div>
+          <div><span class="keys"><kbd>双击</kbd></span><span>还原缩放</span></div>
+        </div>
+        <div class="help-group">
+          <h4>剪辑与导出</h4>
+          <div><span class="keys"><kbd>I</kbd></span><span>设当前为起点</span></div>
+          <div><span class="keys"><kbd>O</kbd></span><span>设当前为终点</span></div>
+          <div><span class="keys"><kbd>S</kbd></span><span>截图并复制</span></div>
+          <div><span class="keys"><kbd>?</kbd></span><span>开关快捷键面板</span></div>
+          <div><span class="keys"><kbd>Esc</kbd></span><span>关闭弹窗 / 退全屏</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="vendor/leaflet/leaflet.js"></script>
+  <script src="tauri-api.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

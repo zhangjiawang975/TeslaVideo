@@ -34,19 +34,27 @@ function reasonName(reason = '') {
 const $ = id => document.getElementById(id)
 const el = {
   openBtn: $('openBtn'), refreshBtn: $('refreshBtn'), rootPath: $('rootPath'), tabs: [...document.querySelectorAll('#tabs button')],
+  searchInput: $('searchInput'), searchClear: $('searchClear'),
   eventList: $('eventList'), emptyHint: $('emptyHint'),
   videos: $('videos'), mainCol: $('mainCol'), mainFrame: $('mainFrame'), gridStage: $('gridStage'),
   sideCol: $('sideCol'), thumbList: $('thumbList'), gridCol: $('gridCol'), gridBtn: $('gridBtn'), gridCanvas: $('gridCanvas'), gridBtnLabel: $('gridBtnLabel'),
   overlay: $('overlay'),
-  placeholder: $('placeholder'), sidebarBtn: $('sidebarBtn'), playBtn: $('playBtn'), timeText: $('timeText'), clockText: $('clockText'),
-  rateSel: $('rateSel'), track: $('track'), scroller: $('scroller'), thumb: $('thumb'), ticks: $('ticks'), dimL: $('dimL'), dimR: $('dimR'), range: $('range'),
-  handleL: $('handleL'), handleR: $('handleR'), playhead: $('playhead'), eventMark: $('eventMark'),
+  placeholder: $('placeholder'), emptyDetectBtn: $('emptyDetectBtn'), emptyOpenBtn: $('emptyOpenBtn'),
+  sidebarBtn: $('sidebarBtn'), prevFrameBtn: $('prevFrameBtn'), playBtn: $('playBtn'), nextFrameBtn: $('nextFrameBtn'),
+  timeText: $('timeText'), clockText: $('clockText'),
+  rateSel: $('rateSel'), loopBtn: $('loopBtn'), snapBtn: $('snapBtn'), fullscreenBtn: $('fullscreenBtn'), helpBtn: $('helpBtn'),
+  track: $('track'), scroller: $('scroller'), thumb: $('thumb'), ticks: $('ticks'), seiMarks: $('seiMarks'),
+  dimL: $('dimL'), dimR: $('dimR'), range: $('range'),
+  handleL: $('handleL'), handleR: $('handleR'), playhead: $('playhead'), eventMark: $('eventMark'), hoverTip: $('hoverTip'),
   setInBtn: $('setInBtn'), setOutBtn: $('setOutBtn'), resetBtn: $('resetBtn'),
   inText: $('inText'), outText: $('outText'), durText: $('durText'),
   modeSel: $('modeSel'), outDirBtn: $('outDirBtn'), exportBtn: $('exportBtn'),
   zoomBadge: $('zoomBadge'),
-  mapBox: $('mapBox'), map: $('map'), mapText: $('mapText'), mapOpen: $('mapOpen'),
+  mapBox: $('mapBox'), mapWrap: $('mapWrap'), map: $('map'), mapOffline: $('mapOffline'), mapToggle: $('mapToggle'), mapText: $('mapText'), mapOpen: $('mapOpen'),
   toast: $('toast'), toastText: $('toastText'), toastAction: $('toastAction'), toastClose: $('toastClose'),
+  helpModal: $('helpModal'), helpClose: $('helpClose'),
+  noticeBtn: $('noticeBtn'), noticeModal: $('noticeModal'), noticeClose: $('noticeClose'),
+  noticeOkBtn: $('noticeOkBtn'), noticeMuteChk: $('noticeMuteChk'), noticeVersion: $('noticeVersion'), noticeRepoBtn: $('noticeRepoBtn'),
   hud: $('hud'), hudChk: $('hudChk'), hudSpeed: $('hudSpeed'), hudLeft: $('hudLeft'), hudRight: $('hudRight'),
   hudSteer: $('hudSteer'), hudSteerDeg: $('hudSteerDeg'), hudAp: $('hudAp'),
   hudBrake: $('hudBrake'), hudBrakeWrap: $('hudBrakeWrap'), hudPedal: $('hudPedal'), hudPedalBar: $('hudPedalBar'),
@@ -62,16 +70,18 @@ const state = {
   root: '',
   events: [],
   tab: store.get('tab') || 'all',
+  query: '',
   ev: null,
   // Segments on the event timeline: offset = seconds from event start (wall clock, so the
   // ~1 s gaps Tesla leaves between files are preserved and timestamps stay exact).
-  segs: [], // { startEpoch, files, offset, dur }
+  segs: [], // { startEpoch, files, offset, dur, fps }
   segIdx: -1,
   cells: [], // { camera, video, node }
   mainIdx: 0,
   gridMode: false,
   preferredCamera: store.get('camera') || 'front',
   playing: false,
+  loop: store.get('loop') === '1',
   in: 0,
   out: 0,
   outAtEnd: true,
@@ -80,6 +90,7 @@ const state = {
   telemetry: null, // current segment: { t: [], frames: [{ speed, gear, pedal, blinkL, blinkR, brake }] }
   telCache: new Map(),
   view: null, // zoomed timeline window { a, b } in seconds; null = whole event
+  thumbToken: 0,
 }
 
 // ---------- formatting ----------
@@ -101,13 +112,79 @@ const fmtClock = e => `${fmtDate(e)} ${fmtTime(e)}`
 const fmtDay = (e) => { const d = utc(e); return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 周${WEEKDAYS[d.getUTCDay()]}` }
 
 // ---------- event list ----------
+const thumbQueue = []
+let thumbActive = 0
+const THUMB_CONCURRENCY = 3
+
 function releaseCardVideos() {
-  for (const e of state.events) {
-    const v = e.card?.querySelector('video')
-    if (!v) continue
-    lazyVideos.unobserve(v)
-    v.removeAttribute('src')
-    v.load()
+  state.thumbToken++
+  thumbQueue.length = 0
+  lazyVideos.disconnect()
+}
+
+function captureThumbFrame(job) {
+  return new Promise((resolve) => {
+    if (job.token !== state.thumbToken) return resolve()
+    const v = document.createElement('video')
+    v.muted = true
+    v.crossOrigin = 'anonymous'
+    v.preload = 'metadata'
+    let done = false
+    const finish = (dataUrl) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (dataUrl && job.token === state.thumbToken) job.img.src = dataUrl
+      v.onloadedmetadata = null
+      v.onseeked = null
+      v.onerror = null
+      v.removeAttribute('src')
+      v.load()
+      resolve()
+    }
+    const timer = setTimeout(() => finish(null), 8000)
+    v.onerror = () => finish(null)
+    v.onloadedmetadata = () => {
+      if (job.token !== state.thumbToken) return finish(null)
+      const target = Number.isFinite(v.duration) && v.duration > 0 ? Math.min(1, v.duration * 0.2) : 0
+      v.currentTime = target
+    }
+    v.onseeked = () => {
+      if (job.token !== state.thumbToken || !v.videoWidth) return finish(null)
+      try {
+        const c = document.createElement('canvas')
+        c.width = 184
+        c.height = 136
+        const ctx = c.getContext('2d')
+        const ar = v.videoWidth / v.videoHeight
+        const car = c.width / c.height
+        let sx = 0, sy = 0, sw = v.videoWidth, sh = v.videoHeight
+        if (ar > car) {
+          sw = v.videoHeight * car
+          sx = (v.videoWidth - sw) / 2
+        } else {
+          sh = v.videoWidth / car
+          sy = (v.videoHeight - sh) / 2
+        }
+        ctx.drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height)
+        finish(c.toDataURL('image/jpeg', 0.72))
+      } catch {
+        finish(null)
+      }
+    }
+    v.src = job.src
+  })
+}
+
+function pumpThumbQueue() {
+  while (thumbActive < THUMB_CONCURRENCY && thumbQueue.length) {
+    const job = thumbQueue.shift()
+    if (job.token !== state.thumbToken) continue
+    thumbActive++
+    captureThumbFrame(job).finally(() => {
+      thumbActive--
+      pumpThumbQueue()
+    })
   }
 }
 
@@ -134,13 +211,33 @@ function showHint(text) {
   el.emptyHint.hidden = false
 }
 
-const visibleEvents = () => state.events.filter(e => state.tab === 'all' || e.kind === state.tab)
+function matchesQuery(ev) {
+  const q = state.query
+  if (!q) return true
+  const hay = [
+    ev.event?.city || '',
+    ev.event?.street || '',
+    ev.event?.reason ? reasonName(ev.event.reason) : '',
+    KIND_NAMES[ev.kind] || '',
+    fmtDate(ev.startEpoch),
+    fmtDay(ev.startEpoch),
+    fmtTime(ev.startEpoch),
+  ].join(' ').toLowerCase()
+  return hay.includes(q)
+}
+
+const visibleEvents = () => state.events.filter(e => (state.tab === 'all' || e.kind === state.tab) && matchesQuery(e))
 
 const lazyVideos = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue
-    target.src = target.dataset.src
+    const src = target.dataset.videoSrc
     lazyVideos.unobserve(target)
+    if (src) {
+      delete target.dataset.videoSrc
+      thumbQueue.push({ img: target, src, token: state.thumbToken })
+      pumpThumbQueue()
+    }
   }
 }, { root: el.eventList })
 
@@ -149,21 +246,17 @@ function eventCard(ev) {
   card.className = 'card'
   const thumb = document.createElement('div')
   thumb.className = 'thumb'
+  const img = document.createElement('img')
+  img.loading = 'lazy'
   if (ev.thumb) {
-    const img = document.createElement('img')
-    img.loading = 'lazy'
     img.src = ev.thumb
-    thumb.append(img)
   } else {
-    // No thumb.png (RecentClips): show an early frame of the front camera.
+    // No thumb.png (RecentClips): capture one frame offscreen and immediately release the <video>.
     const first = ev.segments[0].files
-    const video = document.createElement('video')
-    video.muted = true
-    video.preload = 'metadata'
-    video.dataset.src = `${(first.front || Object.values(first)[0]).url}#t=1`
-    lazyVideos.observe(video)
-    thumb.append(video)
+    img.dataset.videoSrc = (first.front || Object.values(first)[0]).url
+    lazyVideos.observe(img)
   }
+  thumb.append(img)
   const len = document.createElement('span')
   len.className = 'len'
   const last = ev.segments[ev.segments.length - 1]
@@ -197,10 +290,11 @@ function eventCard(ev) {
 }
 
 function renderList() {
+  const searched = state.query ? state.events.filter(matchesQuery) : state.events
   for (const b of el.tabs) {
     const kind = b.dataset.kind
     b.classList.toggle('on', kind === state.tab)
-    b.querySelector('span').textContent = state.events.filter(e => kind === 'all' || e.kind === kind).length || ''
+    b.querySelector('span').textContent = searched.filter(e => kind === 'all' || e.kind === kind).length || ''
   }
   const list = visibleEvents()
   const nodes = []
@@ -221,7 +315,22 @@ function renderList() {
   }
   el.eventList.replaceChildren(...nodes)
   el.emptyHint.hidden = list.length > 0
-  if (!list.length) el.emptyHint.textContent = state.events.length ? '该分类下没有视频' : ''
+  if (!list.length) {
+    el.emptyHint.textContent = state.query ? '未找到匹配的视频' : (state.events.length ? '该分类下没有视频' : '')
+  }
+}
+
+el.searchInput.oninput = () => {
+  state.query = el.searchInput.value.trim().toLowerCase()
+  el.searchClear.hidden = !el.searchInput.value
+  renderList()
+}
+el.searchClear.onclick = () => {
+  el.searchInput.value = ''
+  state.query = ''
+  el.searchClear.hidden = true
+  renderList()
+  el.searchInput.focus()
 }
 
 for (const b of el.tabs) {
@@ -277,6 +386,7 @@ function loadEvent(ev) {
     node.className = 'cell'
     const video = document.createElement('video')
     video.muted = true
+    video.crossOrigin = 'anonymous'
     video.preload = 'auto'
     const label = document.createElement('span')
     label.className = 'cam'
@@ -308,11 +418,16 @@ function loadEvent(ev) {
   el.exportBtn.disabled = false
   renderMap(ev)
 
-  // Replace provisional lengths with real ones.
+  // Replace provisional lengths with real ones and capture actual fps.
   const files = state.segs.map(s => (s.files.front || Object.values(s.files)[0]).path)
-  window.api.probe(files).then((durs) => {
+  window.api.probe(files).then((metas) => {
     if (state.ev !== ev) return
-    durs.forEach((d, i) => { if (Number.isFinite(d) && d > 0) state.segs[i].dur = d })
+    metas.forEach((m, i) => {
+      const dur = typeof m === 'number' ? m : m?.dur
+      const fps = typeof m === 'object' ? m?.fps : null
+      if (Number.isFinite(dur) && dur > 0) state.segs[i].dur = dur
+      if (Number.isFinite(fps) && fps > 0) state.segs[i].fps = fps
+    })
     if (state.view && state.view.b > total()) state.view = null
     clampRange()
     renderTicks()
@@ -484,6 +599,7 @@ function layout() {
     const anchor = state.cells.find(c => c.camera === 'front') || sorted[0]
     anchor?.node.append(el.overlay)
     resetPictureZoom()
+    updateExportUi()
     requestAnimationFrame(() => { fitMainFrame(); drawMirrors(true) })
     return
   }
@@ -508,6 +624,7 @@ function layout() {
   el.thumbList.replaceChildren(...sideNodes)
   main?.node.append(el.overlay, el.zoomBadge)
   resetPictureZoom()
+  updateExportUi()
   requestAnimationFrame(() => { fitMainFrame(); drawMirrors(true) })
 }
 
@@ -531,13 +648,32 @@ function eventLocation(ev) {
   return validCoord(lat, lon) ? [lat, lon] : null
 }
 
+let tilesLoaded = 0
+let tilesFailed = 0
 function ensureMap() {
   if (map) return
   map = L.map(el.map, { zoomControl: false, attributionControl: false })
-  L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
+  const layer = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
     subdomains: '1234', maxZoom: 18,
-  }).addTo(map)
+  })
+  layer.on('tileload', () => {
+    tilesLoaded++
+    el.mapOffline.hidden = true
+  })
+  layer.on('tileerror', () => {
+    tilesFailed++
+    if (tilesLoaded === 0) el.mapOffline.hidden = false
+  })
+  layer.addTo(map)
 }
+
+function setMapCollapsed(collapsed) {
+  el.mapBox.classList.toggle('collapsed', collapsed)
+  store.set('mapCollapsed', collapsed ? '1' : '0')
+  if (!collapsed && map) requestAnimationFrame(() => map.invalidateSize())
+}
+setMapCollapsed(store.get('mapCollapsed') === '1')
+el.mapToggle.onclick = () => setMapCollapsed(!el.mapBox.classList.contains('collapsed'))
 
 function clearRoute() {
   if (routeLine) { routeLine.remove(); routeLine = null }
@@ -862,12 +998,20 @@ function setOut(t) {
 async function loadTelemetry(seg) {
   const file = (seg.files.front || Object.values(seg.files)[0]).path
   state.telemetry = null
+  renderSeiMarks()
   if (!state.telCache.has(file)) state.telCache.set(file, window.api.telemetry(file))
   const data = await state.telCache.get(file)
   if (curSeg() === seg) {
     state.telemetry = data
     renderRoute(data)
+    renderSeiMarks()
     renderTime()
+    // Preload next segment's telemetry in background to make switching smoother.
+    const nextSeg = state.segs[state.segIdx + 1]
+    if (nextSeg) {
+      const nextFile = (nextSeg.files.front || Object.values(nextSeg.files)[0]).path
+      if (!state.telCache.has(nextFile)) state.telCache.set(nextFile, window.api.telemetry(nextFile))
+    }
   }
 }
 
@@ -890,6 +1034,44 @@ function renderTicks() {
     tick.style.left = pct(s.offset)
     return tick
   }))
+  renderSeiMarks()
+}
+
+function renderSeiMarks() {
+  const tel = state.telemetry
+  const seg = curSeg()
+  if (!tel?.t?.length || !seg || !total()) {
+    el.seiMarks.replaceChildren()
+    return
+  }
+  const a = viewA()
+  const b = viewB()
+  const span = b - a
+  if (span <= 0) return
+  const ranges = []
+  let open = null
+  for (let i = 0; i < tel.t.length; i++) {
+    const absT = seg.offset + tel.t[i]
+    if (tel.frames[i].brake) {
+      if (open == null) open = absT
+    } else if (open != null) {
+      ranges.push([open, absT])
+      open = null
+    }
+  }
+  if (open != null) ranges.push([open, seg.offset + tel.t[tel.t.length - 1]])
+  const nodes = []
+  for (const [rs, re] of ranges) {
+    if (re < a || rs > b) continue
+    const cs = Math.max(rs, a)
+    const ce = Math.min(re, b)
+    const bar = document.createElement('div')
+    bar.className = 'sei-brake'
+    bar.style.left = `${((cs - a) / span) * 100}%`
+    bar.style.width = `${((ce - cs) / span) * 100}%`
+    nodes.push(bar)
+  }
+  el.seiMarks.replaceChildren(...nodes)
 }
 
 // Zoom around time `t`; factor < 1 zooms in. Minimum window 10 s.
@@ -1037,7 +1219,11 @@ function tick() {
   if (!state.playing) return
   const v = clockVideo()
   if (v) {
-    renderTime()
+    if (state.loop && now() >= state.out - 0.02) {
+      gotoTime(state.in, true)
+    } else {
+      renderTime()
+    }
     for (const c of state.cells) {
       if (c.video === v || !c.video.dataset.url || c.video.ended) continue
       if (Math.abs(c.video.currentTime - v.currentTime) > DRIFT) c.video.currentTime = v.currentTime
@@ -1120,8 +1306,25 @@ drag(el.handleL, (t) => { setIn(t); gotoTime(state.in, false) })
 drag(el.handleR, (t) => { setOut(t); gotoTime(state.out, false) })
 drag(el.track, t => gotoTime(t, false))
 
+el.track.addEventListener('pointermove', (e) => {
+  if (!total() || !state.ev) { el.hoverTip.hidden = true; return }
+  const t = timeAt(e.clientX)
+  const r = el.track.getBoundingClientRect()
+  const x = Math.min(Math.max(36, e.clientX - r.left), r.width - 36)
+  el.hoverTip.textContent = `${fmtTime(state.ev.startEpoch + t)}  (${fmtRel(t)})`
+  el.hoverTip.style.left = `${x}px`
+  el.hoverTip.hidden = false
+})
+el.track.addEventListener('pointerleave', () => { el.hoverTip.hidden = true })
+
 // ---------- controls ----------
 el.openBtn.onclick = async () => openFolder(await window.api.pickFolder())
+el.emptyOpenBtn.onclick = el.openBtn.onclick
+el.emptyDetectBtn.onclick = async () => {
+  const detected = await window.api.detect()
+  if (detected && await openFolder(detected, true)) return
+  toast('未检测到特斯拉 U 盘，请插入后重试或手动选择文件夹', { cls: 'error' })
+}
 el.refreshBtn.onclick = async () => {
   if (state.root && await openFolder(state.root, true)) return
   const detected = await window.api.detect()
@@ -1147,7 +1350,135 @@ function setSidebarCollapsed(collapsed) {
 }
 setSidebarCollapsed(store.get('sidebar') === '0')
 el.sidebarBtn.onclick = () => setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'))
+const frameStep = () => 1 / (curSeg()?.fps || 36)
+el.prevFrameBtn.onclick = () => step(-frameStep())
+el.nextFrameBtn.onclick = () => step(frameStep())
 el.playBtn.onclick = () => setPlaying(!state.playing)
+
+function setLoop(on) {
+  state.loop = on
+  el.loopBtn.classList.toggle('on', on)
+  store.set('loop', on ? '1' : '0')
+}
+setLoop(state.loop)
+el.loopBtn.onclick = () => setLoop(!state.loop)
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  else document.documentElement.requestFullscreen().catch(() => {})
+}
+el.fullscreenBtn.onclick = toggleFullscreen
+document.addEventListener('fullscreenchange', () => {
+  el.fullscreenBtn.classList.toggle('on', !!document.fullscreenElement)
+  requestAnimationFrame(fitMainFrame)
+})
+
+function setHelpOpen(open) {
+  el.helpModal.hidden = !open
+}
+el.helpBtn.onclick = () => setHelpOpen(el.helpModal.hidden)
+el.helpClose.onclick = () => setHelpOpen(false)
+el.helpModal.onclick = (e) => { if (e.target === el.helpModal) setHelpOpen(false) }
+
+let appVersion = '2.0.0'
+function openNotice() {
+  el.noticeVersion.textContent = `v${appVersion}`
+  el.noticeMuteChk.checked = true
+  el.noticeModal.hidden = false
+}
+function closeNotice() {
+  if (el.noticeMuteChk.checked) store.set('noticeDismissedVersion', appVersion)
+  else store.set('noticeDismissedVersion', '')
+  el.noticeModal.hidden = true
+}
+el.noticeBtn.onclick = openNotice
+el.noticeClose.onclick = closeNotice
+el.noticeOkBtn.onclick = closeNotice
+el.noticeModal.onclick = (e) => { if (e.target === el.noticeModal) closeNotice() }
+el.noticeRepoBtn.onclick = () => {
+  const url = 'https://github.com/zhangjiawang975/TeslaVideo'
+  if (window.api.openUrl) window.api.openUrl(url)
+}
+
+function drawWatermarkOnCanvas(ctx, w, h, text) {
+  const fs = Math.max(14, Math.round(h / 24))
+  ctx.font = `${fs}px Consolas, "Cascadia Mono", monospace`
+  const padX = Math.round(fs * 0.45)
+  const padY = Math.round(fs * 0.25)
+  const margin = Math.max(8, Math.round(h / 48))
+  const tw = ctx.measureText(text).width
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)'
+  ctx.fillRect(margin, margin, tw + padX * 2, fs + padY * 2)
+  ctx.fillStyle = '#fff'
+  ctx.textBaseline = 'top'
+  ctx.fillText(text, margin + padX, margin + padY + 1)
+}
+
+async function takeSnapshot() {
+  if (!state.ev || !state.cells.length) return
+  const t = now()
+  const clock = fmtClock(state.ev.startEpoch + t)
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  let camLabel = ''
+
+  if (state.gridMode) {
+    const sorted = orderedCellsForGrid()
+    const cols = sorted.length > 4 ? 3 : 2
+    const rows = 2
+    const tw = 640
+    const th = 480
+    canvas.width = cols * tw
+    canvas.height = rows * th
+    ctx.fillStyle = '#07080a'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    sorted.forEach((c, idx) => {
+      const col = idx % cols
+      const row = Math.floor(idx / cols)
+      if (c.video.dataset.url && c.video.readyState >= 2) {
+        ctx.drawImage(c.video, col * tw, row * th, tw, th)
+      }
+    })
+    camLabel = `grid${cols * rows}`
+  } else {
+    const cell = state.cells[state.mainIdx]
+    if (!cell || !cell.video.dataset.url || cell.video.readyState < 2) {
+      return toast('当前视角暂无画面可截图', { cls: 'error' })
+    }
+    const v = cell.video
+    const vw = v.videoWidth
+    const vh = v.videoHeight
+    if (pz.s > 1) {
+      // Crop the visible zoomed area in source video coordinates.
+      const r = videoContentRect(v)
+      const sx = Math.max(0, ((-pz.x) / pz.s - r.left) / r.width * vw)
+      const sy = Math.max(0, ((-pz.y) / pz.s - r.top) / r.height * vh)
+      const sw = Math.min(vw - sx, (v.clientWidth / pz.s) / r.width * vw)
+      const sh = Math.min(vh - sy, (v.clientHeight / pz.s) / r.height * vh)
+      canvas.width = Math.max(1, Math.round(sw))
+      canvas.height = Math.max(1, Math.round(sh))
+      ctx.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height)
+    } else {
+      canvas.width = vw
+      canvas.height = vh
+      ctx.drawImage(v, 0, 0, vw, vh)
+    }
+    camLabel = cell.camera
+  }
+
+  drawWatermarkOnCanvas(ctx, canvas.width, canvas.height, clock)
+  const d = utc(state.ev.startEpoch + t)
+  const stamp = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}_${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}-${pad(d.getUTCSeconds())}`
+  const filename = `${stamp}_${camLabel}`
+  const res = await window.api.saveSnapshot({ dataUrl: canvas.toDataURL('image/png'), outDir: state.outDir, filename })
+  if (!res.ok) return errorToast('截图失败', res.error)
+  if (res.outPath) {
+    toast(`已保存截图并复制：${res.outPath.split(/[\\/]/).pop()}`, { action: '打开文件夹', onAction: () => window.api.showItem(res.outPath) })
+  } else {
+    toast('已复制截图到剪贴板（设置导出目录后可同时保存 PNG）')
+  }
+}
+el.snapBtn.onclick = takeSnapshot
 el.hudChk.checked = store.get('hud') !== '0'
 el.hudChk.onchange = () => {
   store.set('hud', el.hudChk.checked ? '1' : '0')
@@ -1175,16 +1506,28 @@ function step(dt) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input, select') || !state.cells.length) return
-  if (document.activeElement?.tagName === 'BUTTON') document.activeElement.blur()
   const k = e.key
+  if (k === 'Escape') {
+    if (!el.noticeModal.hidden) { closeNotice(); e.preventDefault(); return }
+    if (!el.helpModal.hidden) { setHelpOpen(false); e.preventDefault(); return }
+    return
+  }
+  if (k === '?') {
+    if (!e.target.matches('input, select') && el.noticeModal.hidden) { setHelpOpen(el.helpModal.hidden); e.preventDefault() }
+    return
+  }
+  if (e.target.matches('input, select') || !el.helpModal.hidden || !el.noticeModal.hidden || !state.cells.length) return
+  if (document.activeElement?.tagName === 'BUTTON') document.activeElement.blur()
   if (k === ' ') setPlaying(!state.playing)
   else if (k === 'ArrowLeft') step(e.shiftKey ? -5 : -1)
   else if (k === 'ArrowRight') step(e.shiftKey ? 5 : 1)
-  else if (k === ',') step(-FRAME)
-  else if (k === '.') step(FRAME)
+  else if (k === ',') step(-frameStep())
+  else if (k === '.') step(frameStep())
   else if (k === 'i' || k === 'I') el.setInBtn.onclick()
   else if (k === 'o' || k === 'O') el.setOutBtn.onclick()
+  else if (k === 'l' || k === 'L') setLoop(!state.loop)
+  else if (k === 's' || k === 'S') takeSnapshot()
+  else if (k === 'f' || k === 'F') toggleFullscreen()
   else if (k === 'g' || k === 'G' || k === '0') setGridMode(!state.gridMode)
   else if (k >= '1' && k <= '9') setMain(+k - 1)
   else return
@@ -1192,13 +1535,15 @@ document.addEventListener('keydown', (e) => {
 })
 
 // Drag & drop a folder (or any file inside it) onto the window.
+window.onNativeDrop = p => openFolder(p)
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragover') })
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragover') })
 document.addEventListener('drop', (e) => {
   e.preventDefault()
   document.body.classList.remove('dragover')
   const file = e.dataTransfer.files[0]
-  if (file) openFolder(window.api.pathForFile(file))
+  const p = file ? window.api.pathForFile(file) : ''
+  if (p) openFolder(p)
 })
 
 // ---------- export ----------
@@ -1220,8 +1565,23 @@ async function chooseOutDir() {
 el.outDirBtn.onclick = chooseOutDir
 
 const savedMode = store.get('exportMode')
-el.modeSel.value = ['watermark', 'hud', 'copy'].includes(savedMode) ? savedMode : 'watermark'
+el.modeSel.value = ['watermark', 'hud', 'compact', 'copy'].includes(savedMode) ? savedMode : 'watermark'
 el.modeSel.onchange = () => store.set('exportMode', el.modeSel.value)
+
+function updateExportUi() {
+  if (state.exporting) return
+  const copyOpt = el.modeSel.querySelector('option[value="copy"]')
+  if (state.gridMode) {
+    if (copyOpt) copyOpt.disabled = true
+    if (el.modeSel.value === 'copy') el.modeSel.value = 'watermark'
+    exportLabel.textContent = '导出 拼屏'
+  } else {
+    if (copyOpt) copyOpt.disabled = false
+    const cell = state.cells[state.mainIdx]
+    const camName = cell ? (CAMERA_NAMES[cell.camera] || cell.camera) : ''
+    exportLabel.textContent = camName ? `导出 ${camName}视角` : '导出 MP4'
+  }
+}
 
 let toastTimer = 0
 function toast(text, { cls = '', action = '', onAction = null, title = '', persist = false } = {}) {
@@ -1270,32 +1630,61 @@ function exportPieces(camera) {
     const start = Math.max(state.in, seg.offset) - seg.offset
     const end = Math.min(state.out, seg.offset + seg.dur) - seg.offset
     const f = seg.files[camera]
-    if (f && end - start > 0.01) pieces.push({ file: f.path, start, end, epoch: seg.startEpoch })
+    const telFile = (seg.files.front || Object.values(seg.files)[0])?.path || null
+    if (f && end - start > 0.01) pieces.push({ file: f.path, start, end, epoch: seg.startEpoch, telFile })
+  }
+  return pieces
+}
+
+function exportGridPieces(cameras) {
+  const pieces = []
+  for (const seg of state.segs) {
+    const start = Math.max(state.in, seg.offset) - seg.offset
+    const end = Math.min(state.out, seg.offset + seg.dur) - seg.offset
+    if (end - start <= 0.01) continue
+    const files = {}
+    for (const cam of cameras) {
+      if (seg.files[cam]) files[cam] = seg.files[cam].path
+    }
+    if (Object.keys(files).length) pieces.push({ start, end, epoch: seg.startEpoch, files })
   }
   return pieces
 }
 
 el.exportBtn.onclick = async () => {
   if (state.exporting) return window.api.cancelExport()
-  const cell = state.cells[state.mainIdx]
-  if (!cell) return
-  const pieces = exportPieces(cell.camera)
-  if (!pieces.length) return toast('当前视角在选区内没有画面', { cls: 'error' })
-  if (!state.outDir && !(await chooseOutDir())) return
-  const mode = el.modeSel.value
+  let opts
+  let firstEpoch = 0
+  if (state.gridMode) {
+    const gridCameras = orderedCellsForGrid().map(c => c.camera)
+    const gridPieces = exportGridPieces(gridCameras)
+    if (!gridPieces.length) return toast('选区内没有可导出的画面', { cls: 'error' })
+    if (!state.outDir && !(await chooseOutDir())) return
+    const mode = el.modeSel.value === 'copy' ? 'watermark' : el.modeSel.value
+    firstEpoch = gridPieces[0].epoch + gridPieces[0].start
+    opts = { grid: true, gridCameras, gridPieces, outDir: state.outDir, mode }
+  } else {
+    const cell = state.cells[state.mainIdx]
+    if (!cell) return
+    const pieces = exportPieces(cell.camera)
+    if (!pieces.length) return toast('当前视角在选区内没有画面', { cls: 'error' })
+    if (!state.outDir && !(await chooseOutDir())) return
+    firstEpoch = pieces[0].epoch + pieces[0].start
+    opts = { pieces, outDir: state.outDir, camera: cell.camera, mode: el.modeSel.value }
+  }
   state.exporting = true
   hideToast()
   el.exportBtn.classList.add('busy')
   el.exportBtn.title = '点击取消导出'
   setExportProgress(0)
-  const r = await window.api.exportClip({ pieces, outDir: state.outDir, camera: cell.camera, mode })
+  const r = await window.api.exportClip(opts)
   state.exporting = false
   el.exportBtn.classList.remove('busy')
   el.exportBtn.title = ''
-  exportLabel.textContent = '导出 MP4'
+  updateExportUi()
   if (r.ok) {
     const name = r.outPath.split(/[\\/]/).pop()
-    const snapped = mode === 'copy' && Math.abs(r.startEpoch - (pieces[0].epoch + pieces[0].start)) > 0.01
+    const snapped = !opts.grid && opts.mode === 'copy' && Math.abs(r.startEpoch - firstEpoch) > 0.01
       ? `（起点已对齐关键帧 ${fmtTime(r.startEpoch)}）` : ''
     const note = r.noTelemetry ? '（该视频无车辆数据，已仅烧录时间）' : ''
     toast(`已导出 ${name}${snapped}${note}`, { action: '打开文件夹', onAction: () => window.api.showItem(r.outPath) })
@@ -1303,8 +1692,10 @@ el.exportBtn.onclick = async () => {
   else errorToast('导出失败', r.error)
 }
 
-// ---------- startup: last folder, else the car's USB drive ----------
+// ---------- startup: auto-open env, last folder, else the car's USB drive ----------
 ;(async () => {
+  const autoOpen = await window.api.getStartupFolder?.().catch(() => null)
+  if (autoOpen && await openFolder(autoOpen, true)) return
   const last = store.get('lastFolder')
   if (await openFolder(last, true)) return
   const detected = await window.api.detect()
@@ -1330,3 +1721,14 @@ async function installUpdate(info) {
 window.api.checkUpdate().then((info) => {
   if (info) toast(`发现新版本 v${info.version}`, { action: '立即更新', onAction: () => installUpdate(info), title: info.notes, persist: true })
 })
+
+// ---------- version announcement (auto-shown once per version) ----------
+;(async () => {
+  try {
+    const v = await window.api.getVersion?.()
+    if (v) appVersion = v
+  } catch {}
+  if (store.get('noticeDismissedVersion') !== appVersion) {
+    openNotice()
+  }
+})()

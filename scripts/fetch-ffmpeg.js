@@ -1,9 +1,9 @@
-// Downloads a static Windows ffmpeg build (GPL: libx264 + freetype) into bin/ffmpeg.exe.
+// Downloads a static Windows ffmpeg essentials build (GPL: libx264 + freetype/drawtext + overlay + xstack) into bin/ffmpeg.exe.
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
-const URL = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip'
+const URL = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
 const binDir = path.join(__dirname, '..', 'bin')
 const target = path.join(binDir, 'ffmpeg.exe')
 

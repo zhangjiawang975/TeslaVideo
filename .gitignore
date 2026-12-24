@@ -2,3 +2,5 @@ node_modules/
 dist/
 bin/
 video/
+src-tauri/target/
+src-tauri/gen/
