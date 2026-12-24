@@ -50,7 +50,7 @@ jobs:
           path: dist/TeslaVideo-*-win-x64.zip
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -79,8 +79,8 @@ jobs:
             src-tauri/target/
           key: ${{ runner.os }}-${{ matrix.arch }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
 
-      - name: Run Rust unit tests (native arm64)
-        if: matrix.arch == 'arm64'
+      - name: Run Rust unit tests (native x64)
+        if: matrix.arch == 'x64'
         run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
 
       - name: Build macOS release binary
@@ -92,7 +92,7 @@ jobs:
           mkdir -p bin
           curl -fsSL -o bin/ffmpeg "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/${{ matrix.ffmpeg_asset }}"
           chmod +x bin/ffmpeg
-          if [ "${{ matrix.arch }}" = "arm64" ]; then
+          if [ "${{ matrix.arch }}" = "x64" ]; then
             ./bin/ffmpeg -version | head -n 1
           fi
 
