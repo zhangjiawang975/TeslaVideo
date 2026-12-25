@@ -286,6 +286,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_unescape_rbsp() {
+        assert_eq!(unescape_rbsp(&[0x00, 0x00, 0x03, 0x01]), vec![0x00, 0x00, 0x01]);
+        assert_eq!(
+            unescape_rbsp(&[0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x02]),
+            vec![0x00, 0x00, 0x00, 0x00, 0x02]
+        );
+        assert_eq!(unescape_rbsp(&[0x00, 0x03, 0x01]), vec![0x00, 0x03, 0x01]);
+    }
+
+    #[test]
+    fn test_decode_meta() {
+        let mut buf = Vec::new();
+        // field 2 (gear, varint): key = (2 << 3) | 0 = 16, val = 1 (Drive)
+        buf.extend_from_slice(&[16, 1]);
+        // field 4 (speed, f64): key = (4 << 3) | 1 = 33
+        buf.push(33);
+        buf.extend_from_slice(&25.5_f64.to_le_bytes());
+        // field 5 (pedal, f32): key = (5 << 3) | 5 = 45
+        buf.push(45);
+        buf.extend_from_slice(&42.5_f32.to_le_bytes());
+        // field 6 (steer, f64): key = (6 << 3) | 1 = 49
+        buf.push(49);
+        buf.extend_from_slice(&(-12.25_f64).to_le_bytes());
+        // field 7 (blink_l), 8 (blink_r), 9 (brake), 10 (ap)
+        buf.extend_from_slice(&[(7 << 3), 1, (8 << 3), 0, (9 << 3), 1, (10 << 3), 2]);
+        // field 11 (lat, f64), 12 (lon, f64), 13 (heading, f64)
+        buf.push((11 << 3) | 1);
+        buf.extend_from_slice(&31.23_f64.to_le_bytes());
+        buf.push((12 << 3) | 1);
+        buf.extend_from_slice(&121.47_f64.to_le_bytes());
+        buf.push((13 << 3) | 1);
+        buf.extend_from_slice(&180.0_f64.to_le_bytes());
+        // unknown length-delimited field 15 (wire 2): skipped cleanly
+        buf.extend_from_slice(&[(15 << 3) | 2, 3, b'a', b'b', b'c']);
+
+        let m = decode_meta(&buf).expect("valid protobuf telemetry should decode");
+        assert_eq!(m.gear, 1);
+        assert!((m.speed - 25.5).abs() < 1e-9);
+        assert!((m.pedal - 42.5).abs() < 1e-5);
+        assert!((m.steer - (-12.25)).abs() < 1e-9);
+        assert!(m.blink_l);
+        assert!(!m.blink_r);
+        assert!(m.brake);
+        assert_eq!(m.ap, 2);
+        assert!((m.lat - 31.23).abs() < 1e-9);
+        assert!((m.lon - 121.47).abs() < 1e-9);
+        assert!((m.heading - 180.0).abs() < 1e-9);
+
+        // Truncated f64 field and invalid wire type (3) should fail cleanly.
+        assert!(decode_meta(&[33, 0, 1, 2]).is_none());
+        assert!(decode_meta(&[(1 << 3) | 3]).is_none());
+    }
+
+    #[test]
     fn test_read_sample_telemetry() {
         let p = Path::new("../video/TeslaCam/SavedClips/2026-05-01_14-30-00/2026-05-01_14-30-00-front.mp4");
         if !p.exists() {

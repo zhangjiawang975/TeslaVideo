@@ -307,3 +307,21 @@ fn install_update_windows(app: &AppHandle, info: Option<UpdateInfo>) -> Result<(
     app.exit(0);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_newer_version() {
+        assert!(newer("2.0.1", "2.0.0"));
+        assert!(newer("2.1.0", "2.0.9"));
+        assert!(newer("2.10.0", "2.2.0"));
+        assert!(newer("3.0.0", "2.9.9"));
+        assert!(newer("2.1", "2.0.9"));
+
+        assert!(!newer("2.0.0", "2.0.0"));
+        assert!(!newer("1.9.9", "2.0.0"));
+        assert!(!newer("2.0.0", "2.0.1"));
+    }
+}

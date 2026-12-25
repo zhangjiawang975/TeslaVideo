@@ -170,3 +170,38 @@ pub fn media_url(path: &Path) -> String {
         format!("teslacam://localhost/?p={}", encoded)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_range() {
+        assert_eq!(parse_range("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_range("bytes=900-5000", 1000), Some((900, 999)));
+        assert_eq!(parse_range("bytes=0-", 1000), Some((0, 999)));
+        assert_eq!(
+            parse_range("bytes=100-", 10 * 1024 * 1024),
+            Some((100, 100 + MAX_CHUNK - 1))
+        );
+        assert_eq!(parse_range("bytes=-200", 1000), Some((800, 999)));
+        assert_eq!(parse_range("bytes=-5000", 1000), Some((0, 999)));
+        assert_eq!(parse_range("bytes=1000-1001", 1000), None);
+        assert_eq!(parse_range("bytes=500-100", 1000), None);
+        assert_eq!(parse_range("items=0-10", 1000), None);
+    }
+
+    #[test]
+    fn test_query_param_and_allowed_media() {
+        assert_eq!(
+            query_param("foo=1&p=D%3A%5CTeslaCam%5Cclip.mp4&bar=2", "p"),
+            Some("D:\\TeslaCam\\clip.mp4".to_string())
+        );
+        assert_eq!(query_param("foo=1", "p"), None);
+
+        assert!(is_allowed_media(Path::new("clip.MP4")));
+        assert!(is_allowed_media(Path::new("thumb.png")));
+        assert!(!is_allowed_media(Path::new("event.json")));
+        assert!(!is_allowed_media(Path::new("notes.txt")));
+    }
+}

@@ -10,7 +10,7 @@ mod updater;
 use arboard::{Clipboard, ImageData};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -221,9 +221,8 @@ fn make_event(
     }
 }
 
-#[tauri::command]
-fn scan(root: String) -> Vec<EventItem> {
-    let mut root_path = PathBuf::from(&root);
+fn scan_dir(root: &str) -> Vec<EventItem> {
+    let mut root_path = PathBuf::from(root);
     if !root_path.exists() {
         return Vec::new();
     }
@@ -268,7 +267,13 @@ fn scan(root: String) -> Vec<EventItem> {
 }
 
 #[tauri::command]
-fn detect() -> Option<String> {
+async fn scan(root: String) -> Vec<EventItem> {
+    tauri::async_runtime::spawn_blocking(move || scan_dir(&root))
+        .await
+        .unwrap_or_default()
+}
+
+fn detect_teslacam() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
         for letter in 'D'..='Z' {
@@ -300,6 +305,14 @@ fn detect() -> Option<String> {
     {
         None
     }
+}
+
+#[tauri::command]
+async fn detect() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(detect_teslacam)
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -364,69 +377,111 @@ fn cancel_export_cmd() {
     exporter::cancel_export();
 }
 
+async fn copy_image_to_clipboard(app: &AppHandle, w: usize, h: usize, raw: Vec<u8>) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let scheduled = app.run_on_main_thread(move || {
+            let ok = Clipboard::new()
+                .and_then(|mut cb| {
+                    cb.set_image(ImageData {
+                        width: w,
+                        height: h,
+                        bytes: Cow::Owned(raw),
+                    })
+                })
+                .is_ok();
+            let _ = tx.send(ok);
+        });
+        if scheduled.is_err() {
+            return false;
+        }
+        tauri::async_runtime::spawn_blocking(move || rx.recv().unwrap_or(false))
+            .await
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(move || {
+            Clipboard::new()
+                .and_then(|mut cb| {
+                    cb.set_image(ImageData {
+                        width: w,
+                        height: h,
+                        bytes: Cow::Owned(raw),
+                    })
+                })
+                .is_ok()
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
+
 #[tauri::command]
-fn save_snapshot(
+async fn save_snapshot(
+    app: AppHandle,
     data_url: String,
     out_dir: Option<String>,
     filename: Option<String>,
 ) -> SnapshotResult {
-    let b64 = data_url
-        .split_once(',')
-        .map(|(_, d)| d)
-        .unwrap_or(&data_url);
-    let Ok(bytes) = B64.decode(b64) else {
-        return SnapshotResult {
-            ok: false,
-            out_path: None,
-            copied: false,
-            error: Some("截图数据解码失败".to_string()),
-        };
+    let decoded = tauri::async_runtime::spawn_blocking(move || {
+        let b64 = data_url
+            .split_once(',')
+            .map(|(_, d)| d)
+            .unwrap_or(&data_url);
+        let bytes = B64
+            .decode(b64)
+            .map_err(|_| "截图数据解码失败".to_string())?;
+        let img = image::load_from_memory(&bytes)
+            .map_err(|_| "截图格式无效".to_string())?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Ok::<_, String>((bytes, w as usize, h as usize, rgba.into_raw()))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+
+    let (bytes, w, h, raw) = match decoded {
+        Ok(v) => v,
+        Err(msg) => {
+            return SnapshotResult {
+                ok: false,
+                out_path: None,
+                copied: false,
+                error: Some(msg),
+            };
+        }
     };
-    let Ok(img) = image::load_from_memory(&bytes) else {
-        return SnapshotResult {
-            ok: false,
-            out_path: None,
-            copied: false,
-            error: Some("截图格式无效".to_string()),
-        };
-    };
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    let copied = Clipboard::new()
-        .and_then(|mut cb| {
-            cb.set_image(ImageData {
-                width: w as usize,
-                height: h as usize,
-                bytes: Cow::Owned(rgba.into_raw()),
-            })
-        })
-        .is_ok();
+
+    let copied = copy_image_to_clipboard(&app, w, h, raw).await;
 
     if let Some(dir_s) = out_dir.filter(|s| !s.trim().is_empty()) {
-        let dir = PathBuf::from(&dir_s);
-        if let Err(e) = fs::create_dir_all(&dir) {
-            return SnapshotResult {
+        let written = tauri::async_runtime::spawn_blocking(move || {
+            let dir = PathBuf::from(&dir_s);
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let base = filename.unwrap_or_else(|| "snapshot".to_string());
+            let out_path = exporter::unique_path(&dir, &base, ".png");
+            fs::write(&out_path, &bytes).map_err(|e| e.to_string())?;
+            Ok::<_, String>(out_path.to_string_lossy().to_string())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+
+        return match written {
+            Ok(out_path) => SnapshotResult {
+                ok: true,
+                out_path: Some(out_path),
+                copied,
+                error: None,
+            },
+            Err(e) => SnapshotResult {
                 ok: false,
                 out_path: None,
                 copied,
-                error: Some(e.to_string()),
-            };
-        }
-        let base = filename.unwrap_or_else(|| "snapshot".to_string());
-        let out_path = exporter::unique_path(&dir, &base, ".png");
-        if let Err(e) = fs::write(&out_path, &bytes) {
-            return SnapshotResult {
-                ok: false,
-                out_path: None,
-                copied,
-                error: Some(e.to_string()),
-            };
-        }
-        return SnapshotResult {
-            ok: true,
-            out_path: Some(out_path.to_string_lossy().to_string()),
-            copied,
-            error: None,
+                error: Some(e),
+            },
         };
     }
 
@@ -569,7 +624,6 @@ fn save_win_state(app: &AppHandle) {
 }
 
 fn main() {
-    let _ = Utc::now();
     tauri::Builder::default()
         .register_uri_scheme_protocol("teslacam", |_ctx, req| protocol::handle_request(req))
         .invoke_handler(tauri::generate_handler![
@@ -592,6 +646,7 @@ fn main() {
         ])
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_title(&format!("TeslaVideo v{}", app.package_info().version));
                 let monitors = win.available_monitors().unwrap_or_default();
                 let current = win.current_monitor().ok().flatten();
                 if let Some(st) = load_win_state(app.handle()) {
@@ -666,4 +721,42 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_clip_name() {
+        let (ep, cam) = parse_clip_name("2026-05-01_14-30-00-front.mp4").unwrap();
+        assert_eq!(cam, "front");
+        assert_eq!(ep, 1777645800.0);
+
+        let (ep2, cam2) = parse_clip_name("2026-05-01_14-30-00-LEFT_REPEATER.MP4").unwrap();
+        assert_eq!(cam2, "left_repeater");
+        assert_eq!(ep2, ep);
+
+        assert!(parse_clip_name("2026-05-01_14-30-00-front.mov").is_none());
+        assert!(parse_clip_name("2026-05-01_14-30-00_front.mp4").is_none());
+        assert!(parse_clip_name("2026-99-01_14-30-00-front.mp4").is_none());
+        assert!(parse_clip_name("2026-05-01_14-30-00-cam1.mp4").is_none());
+        assert!(parse_clip_name("thumb.png").is_none());
+    }
+
+    #[test]
+    fn test_parse_event_epoch() {
+        let rfc = Some(serde_json::json!({ "timestamp": "2026-05-01T14:30:00Z" }));
+        assert_eq!(parse_event_epoch(&rfc), Some(1777645800.0));
+
+        let naive = Some(serde_json::json!({ "timestamp": "2026-05-01T14:30:00" }));
+        assert_eq!(parse_event_epoch(&naive), Some(1777645800.0));
+
+        let frac = Some(serde_json::json!({ "timestamp": "2026-05-01T14:30:00.500" }));
+        assert_eq!(parse_event_epoch(&frac), Some(1777645800.0));
+
+        let empty = Some(serde_json::json!({ "timestamp": "  " }));
+        assert_eq!(parse_event_epoch(&empty), None);
+        assert_eq!(parse_event_epoch(&None), None);
+    }
 }

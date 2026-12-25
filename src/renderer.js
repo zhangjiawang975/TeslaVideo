@@ -15,7 +15,6 @@ const GRID_ORDER_6 = ['left_pillar', 'front', 'right_pillar', 'left_repeater', '
 const GRID_ORDER_4 = ['front', 'back', 'left_repeater', 'right_repeater']
 const WEEKDAYS = '日一二三四五六'
 const MIN_RANGE = 0.5
-const FRAME = 1 / 36
 const DRIFT = 0.15
 // Playback starts this many seconds before the recorded event moment.
 const EVENT_LEAD = 10
@@ -649,7 +648,6 @@ function eventLocation(ev) {
 }
 
 let tilesLoaded = 0
-let tilesFailed = 0
 function ensureMap() {
   if (map) return
   map = L.map(el.map, { zoomControl: false, attributionControl: false })
@@ -661,7 +659,6 @@ function ensureMap() {
     el.mapOffline.hidden = true
   })
   layer.on('tileerror', () => {
-    tilesFailed++
     if (tilesLoaded === 0) el.mapOffline.hidden = false
   })
   layer.addTo(map)
@@ -1380,9 +1377,9 @@ el.helpBtn.onclick = () => setHelpOpen(el.helpModal.hidden)
 el.helpClose.onclick = () => setHelpOpen(false)
 el.helpModal.onclick = (e) => { if (e.target === el.helpModal) setHelpOpen(false) }
 
-let appVersion = '2.0.0'
+let appVersion = ''
 function openNotice() {
-  el.noticeVersion.textContent = `v${appVersion}`
+  el.noticeVersion.textContent = appVersion ? `v${appVersion}` : ''
   el.noticeMuteChk.checked = true
   el.noticeModal.hidden = false
 }
@@ -1728,7 +1725,7 @@ window.api.checkUpdate().then((info) => {
     const v = await window.api.getVersion?.()
     if (v) appVersion = v
   } catch {}
-  if (store.get('noticeDismissedVersion') !== appVersion) {
+  if (appVersion && store.get('noticeDismissedVersion') !== appVersion) {
     openNotice()
   }
 })()

@@ -748,6 +748,19 @@ pub fn export_clip(app: &AppHandle, mut opts: ExportOptions) -> ExportResult {
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_escape_filter_path_and_file_clock() {
+        assert_eq!(
+            escape_filter_path(r"C:\Windows\Fonts\consola.ttf"),
+            "C\\:/Windows/Fonts/consola.ttf"
+        );
+        assert_eq!(
+            escape_filter_path("a'b[c],d;e"),
+            "a\\'b\\[c\\]\\,d\\;e"
+        );
+        assert_eq!(file_clock(1777645800.9), "2026-05-01_14-30-00");
+    }
+
     struct TempFileGuard(PathBuf);
 
     impl Drop for TempFileGuard {
